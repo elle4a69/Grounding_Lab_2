@@ -1,0 +1,10 @@
+{
+  "name": "Remix Grounding Lab",
+  "description": "Minimalist developer API console for Gemini grounded Google Search testing, structured JSON schemas, claim-to-citation verification, LLM/MCP tool compilation, multi-turn chat, and real-time voice.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

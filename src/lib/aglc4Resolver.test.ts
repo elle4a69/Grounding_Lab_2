@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  isOfficialLegalDomain,
+  parseAglc4Citations,
+  resolveAglc4Citations,
+} from './aglc4Resolver.ts';
+
+test('parseAglc4Citations parses historical UK/equity, pre-1800, and Australian specialist report series', () => {
+  const sample = [
+    'Keech v Sandford (1726) 25 ER 223;',
+    'Barnes v Addy (1874) LR Ch App 244;',
+    'Twyne’s Case (1601) 76 ER 809;',
+    'Erlanger v New Sombrero Phosphate Co (1878) 3 App Cas 1218;',
+    'Farah Constructions Pty Ltd v Say-Dee Pty Ltd [2007] HCA 22, [135];',
+    'Muschinski v Dodds (1985) 160 CLR 583;',
+    'Hospital Products Ltd v United States Surgical Corporation (1984) 156 CLR 41;',
+    'Breen v Williams (1996) 186 CLR 71;',
+    'Test v Party (1990) 20 NSWLR 101;',
+    'Legacy v Legacy (1955) 55 SR (NSW) 210;',
+    'VicCase v Other [1998] 2 VR 45;',
+    'OldVic v Other (1899) 25 VLR 312;',
+    'QldCase v Other [2002] 1 Qd R 120;',
+    'CorpCase v Other (2005) 54 ACSR 200;',
+    'PropCase v Other (2011) 16 BPR 30455;',
+    'TortCase v Other (1999) Aust Torts Reports 81500;',
+    'Civil Liability Act 2002 (NSW) s 5B;',
+    'Limitation Act 1969 (NSW) s 14(1)(a).',
+  ].join(' ');
+
+  const parsed = parseAglc4Citations(sample);
+  const normalizedSet = new Set(parsed.map((p) => p.normalized));
+
+  assert.ok(normalizedSet.has('(1726) 25 ER 223'), 'parses pre-1800 English Reports');
+  assert.ok(normalizedSet.has('(1601) 76 ER 809'), 'parses 1601 English Reports');
+  assert.ok(normalizedSet.has('(1874) LR Ch App 244'), 'parses LR Ch App');
+  assert.ok(normalizedSet.has('(1878) 3 App Cas 1218'), 'parses App Cas');
+  assert.ok(normalizedSet.has('[2007] HCA 22'), 'parses HCA neutral citation');
+  assert.ok(normalizedSet.has('(1985) 160 CLR 583'), 'parses CLR');
+  assert.ok(normalizedSet.has('(1990) 20 NSWLR 101'), 'parses NSWLR');
+  assert.ok(normalizedSet.has('(1955) 55 SR (NSW) 210'), 'parses SR (NSW)');
+  assert.ok(normalizedSet.has('[1998] 2 VR 45'), 'parses VR');
+  assert.ok(normalizedSet.has('(1899) 25 VLR 312'), 'parses VLR');
+  assert.ok(normalizedSet.has('[2002] 1 Qd R 120'), 'parses Qd R');
+  assert.ok(normalizedSet.has('(2005) 54 ACSR 200'), 'parses ACSR');
+  assert.ok(normalizedSet.has('(2011) 16 BPR 30455'), 'parses BPR');
+  assert.ok(normalizedSet.has('(1999) Aust Torts Reports 81500'), 'parses Aust Torts Reports');
+  assert.ok(normalizedSet.has('Civil Liability Act 2002 (NSW) s 5B'), 'parses NSW legislation');
+  assert.ok(normalizedSet.has('Limitation Act 1969 (NSW) s 14(1)(a)'), 'parses Limitation Act');
+});
+
+test('isOfficialLegalDomain recognizes Australian, UK, and NZ official portals', () => {
+  assert.equal(isOfficialLegalDomain('hcourt.gov.au'), true);
+  assert.equal(isOfficialLegalDomain('jade.io'), true);
+  assert.equal(isOfficialLegalDomain('www.bailii.org'), true);
+  assert.equal(isOfficialLegalDomain('supremecourt.uk'), true);
+  assert.equal(isOfficialLegalDomain('caselaw.nationalarchives.gov.uk'), true);
+  assert.equal(isOfficialLegalDomain('www.nzlii.org'), true);
+  assert.equal(isOfficialLegalDomain('wikipedia.org'), false);
+  assert.equal(isOfficialLegalDomain('reddit.com'), false);
+});
+
+test('resolveAglc4Citations resolves UK/historical citations against official bailii.org source', () => {
+  const resolved = resolveAglc4Citations(
+    ['See Barnes v Addy (1874) LR Ch App 244 and Farah Constructions Pty Ltd v Say-Dee Pty Ltd [2007] HCA 22.'],
+    [
+      {
+        index: 0,
+        title: 'Barnes v Addy (1874) LR Ch App 244',
+        domain: 'bailii.org',
+        uri: 'https://www.bailii.org/uk/cases/UKLawRpCh/1874/244.html',
+      },
+      {
+        index: 1,
+        title: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd [2007] HCA 22',
+        domain: 'hcourt.gov.au',
+        uri: 'https://eresources.hcourt.gov.au/showCase/2007/HCA/22',
+      },
+    ]
+  );
+
+  const barnes = resolved.find((r) => r.normalized === '(1874) LR Ch App 244');
+  const farah = resolved.find((r) => r.normalized === '[2007] HCA 22');
+  assert.ok(barnes?.resolved && barnes.isOfficialDomain);
+  assert.ok(farah?.resolved && farah.isOfficialDomain && farah.isGovAu);
+});
+
+test('parseAglc4Citations executes in strictly linear time without ReDoS on adversarial input', () => {
+  const adversarial = `${'Alpha Beta Gamma Delta '.repeat(4000)} Act 2020 ${'A '.repeat(4000)}`;
+  const started = Date.now();
+  const parsed = parseAglc4Citations(adversarial);
+  const elapsedMs = Date.now() - started;
+  assert.ok(Array.isArray(parsed));
+  assert.ok(elapsedMs < 250, `Expected linear-time parsing (<250ms), got ${elapsedMs}ms`);
+});
