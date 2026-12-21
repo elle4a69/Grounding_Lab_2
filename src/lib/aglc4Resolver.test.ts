@@ -93,3 +93,38 @@ test('parseAglc4Citations executes in strictly linear time without ReDoS on adve
   assert.ok(Array.isArray(parsed));
   assert.ok(elapsedMs < 250, `Expected linear-time parsing (<250ms), got ${elapsedMs}ms`);
 });
+
+test('parseAglc4Citations parses compound Schedule + section pinpoints and Australian Consumer Law short-form pinpoints', () => {
+  const sample = [
+    'Competition and Consumer Act 2010 (Cth) Schedule 2, s 18;',
+    'Competition and Consumer Act 2010 (Cth) Sch 2 ss 4, 18;',
+    'Australian Consumer Law s 18;',
+    'Australian Consumer Law ss 236-237.',
+  ].join(' ');
+
+  const parsed = parseAglc4Citations(sample);
+  const normalizedSet = new Set(parsed.map((p) => p.normalized));
+
+  assert.ok(
+    normalizedSet.has('Competition and Consumer Act 2010 (Cth) Schedule 2, s 18'),
+    'parses CCA 2010 Schedule 2, s 18'
+  );
+  assert.ok(
+    normalizedSet.has('Competition and Consumer Act 2010 (Cth) Sch 2 ss 4, 18'),
+    'parses CCA 2010 Sch 2 ss 4, 18'
+  );
+  assert.ok(normalizedSet.has('Australian Consumer Law s 18'), 'parses Australian Consumer Law s 18');
+  assert.ok(
+    normalizedSet.has('Australian Consumer Law ss 236-237'),
+    'parses Australian Consumer Law ss 236-237'
+  );
+});
+
+test('parseAglc4Citations handles 8000-word adversarial legislation pinpoint input under 250ms', () => {
+  const eightThousandWords = `${'Competition and Consumer Act 2010 (Cth) Schedule 2, s 18, '.repeat(800)} ${'word '.repeat(2400)}`;
+  const started = Date.now();
+  const parsed = parseAglc4Citations(eightThousandWords);
+  const elapsedMs = Date.now() - started;
+  assert.ok(parsed.length > 0);
+  assert.ok(elapsedMs < 250, `Expected <250ms on 8000-word input, got ${elapsedMs}ms`);
+});

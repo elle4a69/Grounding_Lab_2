@@ -2551,7 +2551,7 @@ const LEGAL_DISCOVERY_RESPONSE_SCHEMA: Record<string, unknown> = {
         properties: {
           id: { type: 'string', description: 'Short stable ID (e.g. "COA-001").' },
           name: { type: 'string' },
-          category: { type: 'string', enum: ['common_law', 'contract', 'tort', 'restitution'] },
+          category: { type: 'string', enum: ['statutory', 'common_law', 'contract', 'tort', 'restitution'] },
           jurisdiction: { type: 'string' },
           elements: { type: 'array', items: LEGAL_ELEMENT_SCHEMA },
           causationAndRemotenessTest: { type: 'string' },
@@ -2559,7 +2559,7 @@ const LEGAL_DISCOVERY_RESPONSE_SCHEMA: Record<string, unknown> = {
         },
         required: ['id', 'name', 'category', 'jurisdiction', 'elements'],
       },
-      description: 'Non-statutory causes of action structured with ELM-### elements, burden/standard of proof, and verified authorities.',
+      description: 'Statutory and non-statutory causes of action structured with ELM-### elements, burden/standard of proof, and verified authorities.',
     },
     equitableInterests: {
       type: 'array',
@@ -2986,10 +2986,29 @@ function normalizeLegalDiscoveryPayload(
           const name = String(rec.name ?? '').trim();
           if (!name) return null;
           const catRaw = String(rec.category ?? '').toLowerCase();
+          const elements = normalizeElementList(rec.elements, 'ELM');
+          const primaryAuthText = elements
+            .flatMap((el) => el.verifiedAuthorities || [])
+            .map((auth) => `${auth.caseName || ''} ${auth.citation || ''}`.trim())
+            .filter(Boolean)[0] || '';
+          const isExpressNonStatutory =
+            /\b(deceit|fraudulent misrepresentation|negligent misstatement|negligence|breach of contract|collateral warranty|contractual|unjust enrichment|restitution|estoppel|fiduciary|trust|trespass|nuisance|conversion|defamation)\b/i.test(
+              name
+            );
+          const hasStatutorySignal =
+            /\b(?:ACL|Australian Consumer Law|[A-Z][A-Za-z0-9'&-]{1,30}(?:\s+[A-Za-z0-9'&-]{1,30}){0,6}\s+Act\s+(?:1[5-9]|20)\d{2})\b/i.test(
+              name
+            ) ||
+            (/\b(?:ACL|Australian Consumer Law|[A-Z][A-Za-z0-9'&-]{1,30}(?:\s+[A-Za-z0-9'&-]{1,30}){0,6}\s+Act\s+(?:1[5-9]|20)\d{2})\b/i.test(
+              primaryAuthText
+            ) &&
+              !/\[\d{4}\]\s+[A-Z]{2,8}\s+\d+|\(\d{4}\)\s+\d+\s+[A-Z]{2,8}\s+\d+/.test(primaryAuthText));
           const category: CauseOfActionSpec['category'] =
-            catRaw === 'contract' || catRaw === 'tort' || catRaw === 'restitution'
-              ? catRaw
-              : 'common_law';
+            catRaw === 'statutory' || (!isExpressNonStatutory && hasStatutorySignal)
+              ? 'statutory'
+              : catRaw === 'contract' || catRaw === 'tort' || catRaw === 'restitution'
+                ? catRaw
+                : 'common_law';
           return {
             id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `COA-${String(idx + 1).padStart(3, '0')}`,
             name,
@@ -3474,14 +3493,27 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
     }
   }
 
+  const claimTypePillarGuidance: Record<string, string> = {
+    statutory:
+      'Focus on statutory causes of action (causesOfAction[] with category: "statutory"), statutoryLineage[], legislation[], statutoryOverlays[], and exact Act + Schedule + section pinpoints (e.g. Competition and Consumer Act 2010 (Cth) Schedule 2, s 18, ss 236-237).',
+    common_law:
+      'Focus on common-law causes of action (causesOfAction[] with category: "common_law" | "contract" | "tort" | "restitution"), precedentLineage[] from foundational UK/Australian reception, jurisdictionalDivergences[], and statutoryOverlays[] modifying common-law rules.',
+    equity:
+      'Focus on equitableInterests[] (personal/proprietary/hybrid), precedentLineage[] in exclusive/concurrent equitable jurisdiction, equitableBarsAndDefences[], remediesAndPriorities[] (including election between equitable compensation and account of profits), and briginshaw_s140_2 where dishonesty/fraud is alleged.',
+    mixed:
+      'Cover both statutory causes of action (category: "statutory") and concurrent/alternative common-law or equitable claims (contract, tort, restitution, equitableInterests[]), mapping concurrentOrAlternativeTo[] and statutory/equitable interplay (proportionate liability, exclusion clauses vs ACL s 18).',
+  };
+  const activeClaimGuidance = claimTypePillarGuidance[claimType] || claimTypePillarGuidance.mixed;
+
   const promptSections = [
     `Conduct Australian legal discovery (claimType=${claimType}, jurisdiction=${jurisdictionCode.toUpperCase()} / ${jurisdictionDisplay}${asAtDate ? `, point-in-time asAtDate=${asAtDate}` : ''}) for the following legal research question.`,
     `Research Question: ${question}`,
     `Target Jurisdiction: ${jurisdictionDisplay} (canonical code: ${jurisdictionCode})`,
+    `Claim-Type Pillar Focus (${claimType}): ${activeClaimGuidance}`,
     ...(factSummary ? [`Fact Summary / Pre-Verified Chronology Context:\n${factSummary}`] : []),
     ...(auslawEvidenceNote ? [auslawEvidenceNote] : []),
     `Extract strictly grounded Australian legal doctrine covering:
-1. Causes of Action (causesOfAction[]): common law, contract, tort, and restitution claims with Stage-3 ELM-### elements (elementKey, label, legalTest, burdenOfProof, standardOfProof using "briginshaw_s140_2" for fraud/deceit/dishonesty/Barnes v Addy knowing assistance, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]).
+1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (elementKey, label, legalTest, burdenOfProof, standardOfProof using "briginshaw_s140_2" for fraud/deceit/dishonesty/Barnes v Addy knowing assistance, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]).
 2. Equitable Interests & Doctrines (equitableInterests[]): personal/proprietary/hybrid interests, ELM-### elements, thresholdRequirements[], and priorityAndNoticeRules.
 3. Precedent Lineage (precedentLineage[]): foundational common-law/equity cases through High Court of Australia reception, binding intermediate appellate authority, and statutory modification.
 4. Jurisdictional Divergences (jurisdictionalDivergences[]): explicitly flag where Australian law diverges from UK/overseas or interstate law (e.g., Farah Constructions Pty Ltd v Say-Dee Pty Ltd [2007] HCA 22 on knowing assistance/interstate intermediate precedent; Breen v Williams (1996) 186 CLR 71 on proscriptive fiduciary duties; Giumelli v Giumelli [1999] HCA 10 on constructive trust as remedy of last resort; Muschinski v Dodds (1985) 160 CLR 583; Sullivan v Moody [2001] HCA 59 rejecting Caparo; Garcia v National Australia Bank Ltd [1998] HCA 48 vs Etridge). NEVER present rejected UK doctrine as binding Australian law.

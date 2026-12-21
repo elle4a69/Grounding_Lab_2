@@ -300,7 +300,7 @@ export interface LegalElementSpec {
 export interface CauseOfActionSpec {
   id: string;
   name: string;
-  category: 'common_law' | 'contract' | 'tort' | 'restitution';
+  category: 'statutory' | 'common_law' | 'contract' | 'tort' | 'restitution';
   jurisdiction: AustralianJurisdictionCode | string;
   elements: LegalElementSpec[];
   causationAndRemotenessTest?: string;

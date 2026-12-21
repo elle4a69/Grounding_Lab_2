@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  doesCandidateMatchTargetAuthority,
+  enrichAndQuarantineWithAuslaw,
   inferJudicialTreatment,
+  isJadeSearchResultsUrl,
+  parseStatutoryAuthorityTarget,
   quarantineAndEnrichDiscoveryPayload,
   type CitatorCheckEvidence,
 } from './citatorEnricher.ts';
+import { AuslawApiClient } from './auslawAdapter.ts';
 import type { LegalDiscoveryPayload } from '../types/search.ts';
 
 function makeSampleDiscoveryPayload(): LegalDiscoveryPayload {
@@ -282,4 +287,289 @@ test('quarantineAndEnrichDiscoveryPayload handles non-string LLM citation, caseN
     assert.equal(res.payload.leadingAuthorities.length, 1);
     assert.equal(res.payload.leadingAuthorities[0].bindingStatus, 'binding');
   });
+});
+
+test('parseStatutoryAuthorityTarget detects CCA Schedule 2 / ACL and ignores case citations', () => {
+  assert.deepEqual(
+    parseStatutoryAuthorityTarget('Competition and Consumer Act 2010 (Cth) Schedule 2, s 18'),
+    {
+      act: 'Competition and Consumer Act 2010',
+      jurisdiction: 'cth',
+      schedule: 'Schedule 2',
+      section: '18',
+    }
+  );
+  assert.deepEqual(parseStatutoryAuthorityTarget('ACL ss 236-237'), {
+    act: 'Competition and Consumer Act 2010',
+    jurisdiction: 'cth',
+    schedule: 'Schedule 2',
+    section: '236',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('s 18', 'Australian Consumer Law'), {
+    act: 'Competition and Consumer Act 2010',
+    jurisdiction: 'cth',
+    schedule: 'Schedule 2',
+    section: '18',
+  });
+  assert.equal(
+    parseStatutoryAuthorityTarget('[2007] HCA 22', 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd'),
+    null
+  );
+});
+
+test('doesCandidateMatchTargetAuthority rejects JADE search URLs, 2026 citing-case AustLII URLs, and mismatched titles', () => {
+  assert.equal(isJadeSearchResultsUrl('https://jade.io/search/mnc=[2009]+HCA+25'), true);
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2009) 238 CLR 304', caseName: 'Campbell v Backoffice Investments Pty Ltd' },
+      { url: 'https://jade.io/search/Campbell' }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2009) 238 CLR 304', caseName: 'Campbell v Backoffice Investments Pty Ltd' },
+      {
+        url: 'https://www.austlii.edu.au/au/cases/vic/VSCA/2026/317.html',
+        caseName: 'Henry Jones Food Co v Other',
+      }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1992) 175 CLR 514', caseName: 'Wardley Australia Ltd v Western Australia' },
+      {
+        url: 'https://www.austlii.edu.au/au/cases/nsw/NSWSC/2026/1735.html',
+        caseName: 'Wang v Cai',
+      }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2009) 238 CLR 304', caseName: 'Campbell v Backoffice Investments Pty Ltd' },
+      {
+        url: 'https://www.austlii.edu.au/au/cases/cth/HCA/2009/25.html',
+        caseName: 'Campbell v Backoffice Investments Pty Ltd',
+      }
+    ),
+    true
+  );
+});
+
+test('enrichAndQuarantineWithAuslaw verifies CCA/ACL via getLegislationSection and resolves CLR via searchCitation parallel MNC / JADE articleId', async () => {
+  const citingCalls: string[] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    const url = new URL(urlStr);
+
+    if (url.pathname === '/api/legislation/section') {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, string>;
+      if (body.act === 'Competition and Consumer Act 2010' && body.section === '18') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            text: 'A person must not, in trade or commerce, engage in conduct that is misleading or deceptive.',
+            url: 'https://www.legislation.gov.au/C2004A00109/latest/text',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, found: false }), { status: 404 });
+    }
+
+    if (url.pathname === '/api/citations/validate') {
+      const cit = url.searchParams.get('citation') || '';
+      if (cit === '(2009) 238 CLR 304') {
+        // Simulate polluted citing-case 2026 VSCA URL
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            url: 'https://www.austlii.edu.au/au/cases/vic/VSCA/2026/317.html',
+            case_name: 'Henry Jones Food Co v Example',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (cit === '(1992) 175 CLR 514') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            url: 'https://www.austlii.edu.au/au/cases/nsw/NSWSC/2026/1735.html',
+            case_name: 'Wang v Cai',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (cit === '[2009] HCA 25') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            url: 'https://www.austlii.edu.au/au/cases/cth/HCA/2009/25.html',
+            case_name: 'Campbell v Backoffice Investments Pty Ltd',
+            court: 'HCA',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/citations/search') {
+      const cit = url.searchParams.get('citation') || '';
+      if (cit === '(2009) 238 CLR 304') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            results: [
+              {
+                title: 'Campbell v Backoffice Investments Pty Ltd',
+                neutralCitation: '[2009] HCA 25',
+                court: 'HCA',
+                year: 2009,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (cit === '(1992) 175 CLR 514') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            results: [
+              {
+                title: 'Wardley Australia Ltd v Western Australia',
+                article_id: '67304',
+                court: 'HCA',
+                year: 1992,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/jade/case/67304') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          article_id: '67304',
+          case_name: 'Wardley Australia Ltd v Western Australia',
+          url: 'https://jade.io/article/67304',
+          court: 'HCA',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.pathname === '/api/citations/citing-cases') {
+      citingCalls.push(url.searchParams.get('caseName') || '');
+      return new Response(
+        JSON.stringify({ ok: true, results: [{ treatment: 'followed' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const client = new AuslawApiClient({ baseUrl: 'http://127.0.0.1:9025', timeoutMs: 5000 }, fakeFetch);
+  const payload = makeSampleDiscoveryPayload();
+  payload.claimType = 'statutory';
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Campbell v Backoffice Investments Pty Ltd',
+      neutralCitation: '(2009) 238 CLR 304',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+    {
+      caseName: 'Wardley Australia Ltd v Western Australia',
+      neutralCitation: '(1992) 175 CLR 514',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+  ];
+  payload.precedentLineage = [];
+  payload.equitableInterests = [];
+  payload.causesOfAction = [
+    {
+      id: 'COA-001',
+      name: 'Misleading or deceptive conduct (ACL s 18)',
+      category: 'statutory',
+      jurisdiction: 'cth',
+      elements: [
+        {
+          elementKey: 'ELM-001',
+          label: 'Misleading or deceptive conduct in trade or commerce',
+          legalTest: 'Objective tendency to lead into error',
+          burdenOfProof: 'plaintiff',
+          standardOfProof: 'balance_of_probabilities',
+          requiredFactualPredicate: 'Representation in commercial negotiations',
+          verifiedAuthorities: [
+            {
+              caseName: 'Australian Consumer Law',
+              citation: 'Competition and Consumer Act 2010 (Cth) Schedule 2, s 18',
+              citatorVerified: false,
+              judicialTreatment: 'unverified',
+              bindingStatus: 'unknown',
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  payload.statutoryOverlays = [
+    {
+      act: 'Competition and Consumer Act 2010 (Cth)',
+      jurisdiction: 'cth',
+      sections: ['s 18'],
+      effectOnNonStatutoryClaim: 'Statutory prohibition on misleading conduct.',
+    },
+  ];
+
+  const result = await enrichAndQuarantineWithAuslaw({
+    payload,
+    targetJurisdiction: 'cth',
+    resolvedCitations: [],
+    sources: [],
+    auslawClient: client,
+    auslawReachable: true,
+    requestedExplicitly: true,
+    asAtDate: '2026-01-01',
+  });
+
+  // Statutory authority verified via getLegislationSection and NOT quarantined
+  assert.equal(result.payload.causesOfAction[0].category, 'statutory');
+  const aclAuth = result.payload.causesOfAction[0].elements[0].verifiedAuthorities[0];
+  assert.equal(aclAuth.citatorVerified, true);
+  assert.equal(aclAuth.verifiedUrl, 'https://www.legislation.gov.au/C2004A00109/latest/text');
+
+  // Polluted 2026 VSCA/NSWSC URLs rejected and replaced by [2009] HCA 25 and JADE 67304
+  assert.equal(result.payload.leadingAuthorities.length, 2);
+  assert.equal(
+    result.payload.leadingAuthorities[0].verifiedUrl,
+    'https://www.austlii.edu.au/au/cases/cth/HCA/2009/25.html'
+  );
+  assert.equal(result.payload.leadingAuthorities[1].verifiedUrl, 'https://jade.io/article/67304');
+  assert.equal(result.payload.leadingAuthorities[1].jadeArticleId, '67304');
+
+  // getCitingCases must never be called with citing-case titles
+  assert.ok(!citingCalls.includes('Henry Jones Food Co v Example'));
+  assert.ok(!citingCalls.includes('Wang v Cai'));
+  assert.ok(citingCalls.includes('Campbell v Backoffice Investments Pty Ltd'));
+  assert.ok(citingCalls.includes('Wardley Australia Ltd v Western Australia'));
+
+  // statutoryOverlays verified asAtDate
+  assert.equal(result.adapterStatus.sectionsVerifiedAsAt, 1);
+  assert.equal(result.payload.statutoryOverlays[0].asAtVerified, true);
 });

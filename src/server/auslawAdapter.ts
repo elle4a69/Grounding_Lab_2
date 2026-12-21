@@ -471,12 +471,24 @@ export class AuslawApiClient {
     sections: string[];
     document_type?: string;
   }) {
+    const inferredDocType = /\b(regulations?|rules)\b/i.test(params.title) ? 'regulation' : 'act';
+    const normalizedSections = params.sections
+      .map((s) =>
+        s
+          .trim()
+          .replace(/^(?:ss?|sections?|regs?|regulations?|cls?|clauses?)\.?\s+/i, '')
+          .trim()
+      )
+      .filter(Boolean);
     return this.requestJson<AuslawExtractSectionsResponse>('POST', VERIFIED_AUSLAW_9025_ROUTES.extractSections, {
       jurisdiction: params.jurisdiction,
       title: params.title,
       ...(params.as_at ? { as_at: params.as_at } : {}),
-      sections: params.sections,
-      document_type: params.document_type || 'legislation',
+      sections: normalizedSections,
+      document_type:
+        params.document_type && params.document_type !== 'legislation'
+          ? params.document_type
+          : inferredDocType,
     });
   }
 

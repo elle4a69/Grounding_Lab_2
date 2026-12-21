@@ -217,8 +217,15 @@ const REPORTED_CASE_REGEX = new RegExp(
 );
 
 // Linear-time legislation regex: bounded word repetitions without nested quantifiers.
-const LEGISLATION_REGEX =
-  /\b([A-Z][A-Za-z0-9'&-]{0,30}(?:\s+(?:of|and|the|for|in|on|to|with|by|at|[A-Z][A-Za-z0-9'&-]{0,30})){0,8}\s+(?:Act|Code|Regulations?|Rules|Ordinance)\s+(?:1[5-9]|20)\d{2})\s*\((Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\)(?:\s+(?:ss?|sch|reg|cl|pt|div)\.?\s+[0-9A-Za-z().-]{1,24})?/g;
+// Supports compound schedule + section/part/division pinpoints and Australian Consumer Law short-form pinpoints.
+const LEGISLATION_PINPOINT_FIRST =
+  '(?:Schedule|Sch|Part|Pt|Division|Div|Subdivision|Subdiv|Chapter|Ch|Regulation|Reg|Rule|Clause|Cl|ss?|regs?|cls?|pts?|divs?)\\.?\\s+[0-9A-Za-z().\\u2013-]{1,24}';
+const LEGISLATION_PINPOINT_CONT =
+  '(?:,?\\s+(?:Schedule|Sch|Part|Pt|Division|Div|Subdivision|Subdiv|Chapter|Ch|Regulation|Reg|Rule|Clause|Cl|ss?|regs?|cls?|pts?|divs?)\\.?\\s+[0-9A-Za-z().\\u2013-]{1,24}|,\\s+[0-9]{1,5}[A-Za-z0-9().\\u2013-]{0,16}){0,5}';
+const LEGISLATION_REGEX = new RegExp(
+  `\\b([A-Z][A-Za-z0-9'&-]{0,30}(?:\\s+(?:of|and|the|for|in|on|to|with|by|at|[A-Z][A-Za-z0-9'&-]{0,30})){0,8}\\s+(?:Act|Code|Regulations?|Rules|Ordinance)\\s+(?:1[5-9]|20)\\d{2})\\s*\\((Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\\)(?:\\s+(${LEGISLATION_PINPOINT_FIRST}${LEGISLATION_PINPOINT_CONT}))?|\\b(Australian\\s+Consumer\\s+Law)(?:\\s*\\((Cth)\\))?\\s+(${LEGISLATION_PINPOINT_FIRST}${LEGISLATION_PINPOINT_CONT})`,
+  'g'
+);
 
 function normalizeDomain(host: string): string {
   return host.toLowerCase().replace(/^www\./, '').trim();
@@ -325,11 +332,14 @@ export function parseAglc4Citations(text: string): ParsedAglc4Citation[] {
   LEGISLATION_REGEX.lastIndex = 0;
   while ((match = LEGISLATION_REGEX.exec(text)) !== null) {
     const raw = match[0].replace(/[.,;:]+$/, '');
-    const title = match[1].replace(/\s+/g, ' ').trim();
-    const jur = match[2];
-    const jurEnd = raw.indexOf(`(${jur})`) + jur.length + 2;
-    const pinpoint = raw.slice(jurEnd).trim() || undefined;
-    const normalized = `${title} (${jur})${pinpoint ? ` ${pinpoint}` : ''}`;
+    const title = (match[1] || match[4] || '').replace(/\s+/g, ' ').trim();
+    const explicitJur = match[2] || match[5];
+    const jur = explicitJur || 'Cth';
+    const rawPinpoint = (match[3] || match[6] || '').replace(/[.,;:]+$/, '').trim();
+    const pinpoint = rawPinpoint || undefined;
+    const normalized = explicitJur
+      ? `${title} (${explicitJur})${pinpoint ? ` ${pinpoint}` : ''}`
+      : `${title}${pinpoint ? ` ${pinpoint}` : ''}`;
     results.push({
       kind: 'legislation',
       raw,
