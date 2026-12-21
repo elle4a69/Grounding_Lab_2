@@ -13,7 +13,10 @@ import type {
   StatutoryOverlaySpec,
   VerifiedAuthorityRef,
 } from '../types/search.ts';
-import { computeAustralianBindingStatus } from '../lib/courtHierarchy.ts';
+import {
+  coerceTrimmedString,
+  computeAustralianBindingStatus,
+} from '../lib/courtHierarchy.ts';
 import { isOfficialLegalDomain } from '../lib/aglc4Resolver.ts';
 import type { AuslawApiClient } from './auslawAdapter.ts';
 
@@ -29,7 +32,7 @@ export interface CitatorCheckEvidence {
 }
 
 function normalizeCitationKey(cit: string): string {
-  return (cit || '')
+  return coerceTrimmedString(cit)
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .replace(/[.,;]+$/g, '')
@@ -37,7 +40,7 @@ function normalizeCitationKey(cit: string): string {
 }
 
 function compactAlnum(str: string): string {
-  return (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return coerceTrimmedString(str).toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
 /**
@@ -113,9 +116,11 @@ function matchGroundedSourceEvidence(
   }
 
   // 3. Fallback: exact party-vs-party case name AND year present in an official legal source
-  const yearMatch = citation.match(/\b(1[5-9]\d{2}|20\d{2})\b/);
-  if (caseName && caseName.includes(' v ') && yearMatch) {
-    const tokens = caseName
+  const citText = coerceTrimmedString(citation);
+  const caseNameText = coerceTrimmedString(caseName);
+  const yearMatch = citText.match(/\b(1[5-9]\d{2}|20\d{2})\b/);
+  if (caseNameText && caseNameText.includes(' v ') && yearMatch) {
+    const tokens = caseNameText
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, ' ')
       .split(/\s+/)
@@ -143,8 +148,9 @@ function matchGroundedSourceEvidence(
 }
 
 function extractParagraphNumber(pinpoint?: string): number | undefined {
-  if (!pinpoint) return undefined;
-  const m = pinpoint.match(/\d{1,5}/);
+  const text = coerceTrimmedString(pinpoint);
+  if (!text) return undefined;
+  const m = text.match(/\d{1,5}/);
   return m ? Number(m[0]) : undefined;
 }
 
@@ -183,12 +189,18 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
   let verifiedCount = 0;
 
   const pushQuarantine = (entry: QuarantinedCitationGap) => {
-    const key = `${entry.sourceField}:${normalizeCitationKey(entry.citation || entry.caseName || '')}`;
+    const citationText = coerceTrimmedString(entry.citation);
+    const caseNameText = coerceTrimmedString(entry.caseName);
+    const key = `${entry.sourceField}:${normalizeCitationKey(citationText || caseNameText)}`;
     if (!quarantinedKeys.has(key)) {
       quarantinedKeys.add(key);
-      quarantined.push(entry);
+      quarantined.push({
+        ...entry,
+        citation: citationText || caseNameText || 'Unknown citation',
+        caseName: caseNameText || undefined,
+      });
     }
-    const label = [entry.caseName, entry.citation].filter(Boolean).join(' ').trim() || 'Unknown citation';
+    const label = [caseNameText, citationText].filter(Boolean).join(' ').trim() || 'Unknown citation';
     gapLines.add(
       `[unverified_citation] Quarantined unverified authority "${label}" from ${entry.sourceField} (reason: "unverified_citation"): ${entry.detail}`
     );
@@ -199,9 +211,12 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     caseName: string | undefined,
     courtHint: string | undefined
   ) => {
-    const citKey = normalizeCitationKey(citation);
+    const citText = coerceTrimmedString(citation);
+    const caseNameText = coerceTrimmedString(caseName) || undefined;
+    const courtHintText = coerceTrimmedString(courtHint) || undefined;
+    const citKey = normalizeCitationKey(citText);
     const citator = citKey ? citatorMap.get(citKey) : undefined;
-    const grounded = matchGroundedSourceEvidence(citation, caseName, resolvedCitations, sources);
+    const grounded = matchGroundedSourceEvidence(citText, caseNameText, resolvedCitations, sources);
 
     const citatorVerified = Boolean(citator?.citatorVerified);
     const verified = citatorVerified || Boolean(grounded.verifiedInSources && grounded.verifiedUrl);
@@ -213,8 +228,8 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
         : 'unverified';
 
     const hierarchy = computeAustralianBindingStatus({
-      citation,
-      courtLevel: citator?.court || courtHint,
+      citation: citText,
+      courtLevel: coerceTrimmedString(citator?.court) || courtHintText,
       targetJurisdiction,
       judicialTreatment,
     });
@@ -423,10 +438,15 @@ export async function enrichAndQuarantineWithAuslaw(params: {
     >();
 
     const addTarget = (citation?: string, caseName?: string, pinpoint?: string) => {
-      const norm = normalizeCitationKey(citation || '');
+      const citText = coerceTrimmedString(citation);
+      const norm = normalizeCitationKey(citText);
       if (!norm) return;
       if (!uniqueTargets.has(norm)) {
-        uniqueTargets.set(norm, { citation: (citation || '').trim(), caseName, pinpoint });
+        uniqueTargets.set(norm, {
+          citation: citText,
+          caseName: coerceTrimmedString(caseName) || undefined,
+          pinpoint: coerceTrimmedString(pinpoint) || undefined,
+        });
       }
     };
 
@@ -476,8 +496,11 @@ export async function enrichAndQuarantineWithAuslaw(params: {
               : data?.article_id !== undefined
                 ? String(data.article_id)
                 : undefined;
-          let court = data?.court;
-          let resolvedCaseName = data?.case_name || data?.caseName || target.caseName;
+          let court = coerceTrimmedString(data?.court) || undefined;
+          let resolvedCaseName =
+            coerceTrimmedString(data?.case_name) ||
+            coerceTrimmedString(data?.caseName) ||
+            target.caseName;
           const treatmentSignals: Array<string | undefined> = [
             data?.treatment,
             data?.authority_currency,
@@ -540,7 +563,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
               if (jadeRes.ok && jadeRes.data) {
                 const jd = jadeRes.data;
                 verifiedUrl = jd.canonical_url || jd.public_mnc_url || jd.url || verifiedUrl;
-                if (jd.court) court = jd.court;
+                if (jd.court) court = coerceTrimmedString(jd.court) || court;
                 if (typeof jd.authority_currency === 'string') {
                   treatmentSignals.push(jd.authority_currency);
                 }

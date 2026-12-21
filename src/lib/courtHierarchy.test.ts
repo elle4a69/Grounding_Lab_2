@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeAustralianBindingStatus,
+  detectCourtFromCitation,
   normalizeAustralianJurisdiction,
 } from './courtHierarchy.ts';
 
@@ -80,4 +81,38 @@ test('computeAustralianBindingStatus enforces Australian court hierarchy includi
     judicialTreatment: 'overruled',
   });
   assert.equal(overruled.bindingStatus, 'overruled');
+});
+
+test('detectCourtFromCitation and computeAustralianBindingStatus safely coerce non-string LLM values without throwing', () => {
+  const nonStringValues: unknown[] = [
+    ['High Court of Australia'],
+    ['HCA', 'Apex'],
+    42,
+    { code: 'HCA' },
+    null,
+    undefined,
+  ];
+
+  for (const val of nonStringValues) {
+    assert.doesNotThrow(() => {
+      detectCourtFromCitation('[2007] HCA 22', val as unknown as string);
+      detectCourtFromCitation(val as unknown as string, val as unknown as string);
+      computeAustralianBindingStatus({
+        citation: val as unknown as string,
+        courtLevel: val as unknown as string,
+        targetJurisdiction: val as unknown as string,
+      });
+    });
+  }
+
+  // Array courtLevelHint with recognizable court name still resolves deterministically
+  const fromArrayHint = detectCourtFromCitation(undefined, ['High Court of Australia'] as unknown as string);
+  assert.equal(fromArrayHint.courtCode, 'HCA');
+  assert.equal(fromArrayHint.tier, 'apex_au');
+
+  // Object/number/null/undefined hints without citation fall back cleanly to UNKNOWN
+  const fromObjHint = detectCourtFromCitation(undefined, { level: 'HCA' } as unknown as string);
+  assert.equal(fromObjHint.courtCode, 'UNKNOWN');
+  const fromNumHint = detectCourtFromCitation(undefined, 123 as unknown as string);
+  assert.equal(fromNumHint.courtCode, 'UNKNOWN');
 });

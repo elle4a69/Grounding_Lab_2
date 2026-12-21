@@ -29,12 +29,38 @@ export const JURISDICTION_LABELS: Record<AustralianJurisdictionCode, string> = {
 };
 
 /**
+ * Safely coerces an arbitrary (possibly LLM-extracted) value to a trimmed string
+ * without throwing TypeError on arrays, numbers, objects, null, or undefined.
+ */
+export function coerceTrimmedString(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value)) {
+    return value
+      .map((item) =>
+        typeof item === 'string'
+          ? item
+          : item != null && typeof item !== 'object'
+            ? String(item)
+            : ''
+      )
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+  }
+  if (value != null && typeof value !== 'object') {
+    return String(value).trim();
+  }
+  return '';
+}
+
+/**
  * Normalizes any descriptive or shorthand jurisdiction input to a canonical
  * AustralianJurisdictionCode (defaulting to 'cth' for national / Commonwealth queries).
  */
 export function normalizeAustralianJurisdiction(input?: string): AustralianJurisdictionCode {
-  if (!input || !input.trim()) return 'cth';
-  const norm = input.trim().toLowerCase();
+  const raw = coerceTrimmedString(input);
+  if (!raw) return 'cth';
+  const norm = raw.toLowerCase();
 
   if (norm === 'cth' || norm === 'commonwealth' || norm === 'federal' || norm === 'aus' || norm === 'australia') {
     return 'cth';
@@ -173,8 +199,8 @@ export function detectCourtFromCitation(
   citation?: string,
   courtLevelHint?: string
 ): DetectedCourtInfo {
-  const cit = (citation || '').trim();
-  const hint = (courtLevelHint || '').trim();
+  const cit = coerceTrimmedString(citation);
+  const hint = coerceTrimmedString(courtLevelHint);
 
   // 1. Exact court/series code match in citation
   if (cit) {

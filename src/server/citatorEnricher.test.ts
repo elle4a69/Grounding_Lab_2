@@ -235,3 +235,51 @@ test('inferJudicialTreatment deterministically prioritizes overruled > doubted >
   assert.equal(inferJudicialTreatment(['followed']), 'followed');
   assert.equal(inferJudicialTreatment([]), 'unverified');
 });
+
+test('quarantineAndEnrichDiscoveryPayload handles non-string LLM citation, caseName, and courtLevel values without throwing', () => {
+  const payload = makeSampleDiscoveryPayload();
+  payload.leadingAuthorities = [
+    {
+      caseName: ['Farah', 'Constructions'] as unknown as string,
+      neutralCitation: ['[2007] HCA 22'] as unknown as string,
+      courtLevel: { name: 'HCA' } as unknown as string,
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+    {
+      caseName: 12345 as unknown as string,
+      neutralCitation: { raw: '[2021] NSWCA 999' } as unknown as string,
+      courtLevel: 99 as unknown as string,
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+  ];
+
+  const citatorMap = new Map<string, CitatorCheckEvidence>([
+    [
+      '[2007] hca 22',
+      {
+        citation: '[2007] HCA 22',
+        citatorVerified: true,
+        judicialTreatment: 'followed',
+        verifiedUrl: 'https://jade.io/article/67123',
+        jadeArticleId: '67123',
+        court: ['HCA'] as unknown as string,
+      },
+    ],
+  ]);
+
+  assert.doesNotThrow(() => {
+    const res = quarantineAndEnrichDiscoveryPayload({
+      payload,
+      targetJurisdiction: 'nsw',
+      resolvedCitations: [],
+      sources: [],
+      citatorEvidenceMap: citatorMap,
+    });
+    assert.equal(res.payload.leadingAuthorities.length, 1);
+    assert.equal(res.payload.leadingAuthorities[0].bindingStatus, 'binding');
+  });
+});
