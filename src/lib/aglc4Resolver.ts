@@ -223,7 +223,7 @@ const LEGISLATION_PINPOINT_FIRST =
 const LEGISLATION_PINPOINT_CONT =
   '(?:,?\\s+(?:Schedule|Sch|Part|Pt|Division|Div|Subdivision|Subdiv|Chapter|Ch|Regulation|Reg|Rule|Clause|Cl|ss?|regs?|cls?|pts?|divs?)\\.?\\s+[0-9A-Za-z().\\u2013-]{1,24}|,\\s+[0-9]{1,5}[A-Za-z0-9().\\u2013-]{0,16}){0,5}';
 const LEGISLATION_REGEX = new RegExp(
-  `\\b([A-Z][A-Za-z0-9'&-]{0,30}(?:\\s+(?:of|and|the|for|in|on|to|with|by|at|[A-Z][A-Za-z0-9'&-]{0,30})){0,8}\\s+(?:Act|Code|Regulations?|Rules|Ordinance)\\s+(?:1[5-9]|20)\\d{2})\\s*\\((Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\\)(?:\\s+(${LEGISLATION_PINPOINT_FIRST}${LEGISLATION_PINPOINT_CONT}))?|\\b(Australian\\s+Consumer\\s+Law)(?:\\s*\\((Cth)\\))?\\s+(${LEGISLATION_PINPOINT_FIRST}${LEGISLATION_PINPOINT_CONT})`,
+  `\\b([A-Z][A-Za-z0-9'&-]{0,30}(?:\\s+(?:of|and|the|for|in|on|to|with|by|at|or|as|a|an|\\([A-Za-z0-9\\s'&-]{1,45}\\)|[A-Z][A-Za-z0-9'&-]{0,30})){0,12}\\s+(?:Act|Code|Regulations?|Rules|Ordinance)\\s+(?:1[5-9]|20)\\d{2})\\s*\\((Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\\)(?:\\s+(${LEGISLATION_PINPOINT_FIRST}${LEGISLATION_PINPOINT_CONT}))?|\\b(Australian\\s+Consumer\\s+Law)(?:\\s*\\((Cth)\\))?\\s+(${LEGISLATION_PINPOINT_FIRST}${LEGISLATION_PINPOINT_CONT})`,
   'g'
 );
 

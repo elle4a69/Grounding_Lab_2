@@ -527,7 +527,8 @@ export class AuslawApiClient {
     return this.requestJson<AuslawExtractSectionsResponse>('POST', VERIFIED_AUSLAW_9025_ROUTES.extractSections, {
       jurisdiction: params.jurisdiction,
       title: params.title,
-      ...(params.as_at ? { as_at: params.as_at } : {}),
+      as_at: params.as_at || new Date().toISOString().slice(0, 10),
+      allow_current_fallback: !params.as_at,
       sections: normalizedSections,
       ...(params.schedule ? { schedule: params.schedule } : {}),
       ...(params.proposition ? { proposition: params.proposition } : {}),

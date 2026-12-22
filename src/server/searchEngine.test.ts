@@ -7,6 +7,7 @@ import {
   buildLegalDiscoveryPromptSections,
   buildSearchDirectives,
   normalizeElementList,
+  normalizeLegalDiscoveryPayload,
   stripAuslawLeadsForSearchRetry,
 } from './searchEngine.ts';
 import { mergeSearchRunConfig } from '../lib/defaults.ts';
@@ -285,4 +286,83 @@ test('resolveGeminiRequestTimeoutMs defaults to 180000ms, clamps to [10000, 3600
   assert.equal(resolveGeminiRequestTimeoutMs('5000'), 10_000);
   assert.equal(resolveGeminiRequestTimeoutMs('500000'), 360_000);
   assert.equal(resolveGeminiRequestTimeoutMs('240000'), 240_000);
+});
+
+test('normalizeLegalDiscoveryPayload preserves quantifiedLedgerApplication and strips Unverified placeholders', () => {
+  const normalized = normalizeLegalDiscoveryPayload(
+    {
+      legalTerms: ['Unverified in retrieved sources', 'equitable rescission'],
+      leadingAuthorities: [
+        { caseName: 'Unverified in retrieved sources', neutralCitation: 'Unverified in retrieved sources' },
+        { caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd', neutralCitation: '[2007] HCA 22' },
+      ],
+      remediesAndPriorities: [
+        {
+          remedy: 'Equitable compensation',
+          nature: 'personal',
+          statuteOrEquityBasis: 'Exclusive equitable jurisdiction',
+          quantifiedLedgerApplication: '$120,000 withheld milestone plus 10% GST adjustment',
+        },
+      ],
+    },
+    {
+      id: 'run-1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      title: 'Test',
+      status: 'completed',
+      config: mergeSearchRunConfig({}),
+      answerText: '',
+      sources: [],
+      resolvedCitations: [],
+      executedQueries: [],
+      warnings: [],
+      stageMetrics: [],
+      discoveries: { terminology: [], legislation: [], statutoryLineage: [], doctrines: [], defencesAndExceptions: [], limitationPeriods: [] },
+      epistemic: {
+        confidence: 'medium',
+        confidenceRationale: 'Test',
+        coverageGaps: [],
+        conflicts: [],
+        dataFreshness: { newestDate: '2026-01-01', oldestDate: '2026-01-01', summary: 'Test' },
+      },
+    } as never,
+    {
+      jurisdictionCode: 'nsw',
+      claimType: 'equity',
+    }
+  );
+
+  assert.deepEqual(normalized.legalTerms, ['equitable rescission']);
+  assert.equal(normalized.leadingAuthorities.length, 1);
+  assert.equal(normalized.leadingAuthorities[0].neutralCitation, '[2007] HCA 22');
+  assert.equal(
+    normalized.remediesAndPriorities[0].quantifiedLedgerApplication,
+    '$120,000 withheld milestone plus 10% GST adjustment'
+  );
+  const remProps = (
+    LEGAL_DISCOVERY_RESPONSE_SCHEMA.properties as Record<string, { items: { properties: Record<string, unknown> } }>
+  ).remediesAndPriorities.items.properties;
+  assert.ok('quantifiedLedgerApplication' in remProps);
+});
+
+test('buildCleanAuslawSearchQuery preserves parenthetical Act cues and buildLegalDiscoveryPromptSections enforces Wave 4 rules', () => {
+  const q = buildCleanAuslawSearchQuery(
+    'Obligations under Personal Property Securities (Consequential Amendments) Act 2009 (Cth) s 10.',
+    undefined,
+    'statutory'
+  );
+  assert.match(q, /\(Consequential/);
+  assert.match(q, /2009/);
+  assert.match(q, /s 10/);
+  assert.match(q, /Cth/);
+
+  const sections = buildLegalDiscoveryPromptSections({
+    question: 'Assess remedies and statutory overlays.',
+    claimType: 'mixed',
+    jurisdictionCode: 'nsw',
+    jurisdictionDisplay: 'New South Wales',
+  }).join('\n');
+  assert.match(sections, /quantifiedLedgerApplication/);
+  assert.match(sections, /NEVER pad unrelated doctrines/);
+  assert.match(sections, /NEVER emit "Unverified in retrieved sources"/);
 });

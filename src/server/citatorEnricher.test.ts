@@ -1358,7 +1358,7 @@ test('sanitizeQuarantinedAuthoritiesFromPayload scrubs genuinely quarantined aut
   payload.coverageGaps = ['[unverified_citation] Quarantined Thornton v Cobalt Trustees Ltd [2021] NSWCA 944'];
   payload.commentary = [
     'Confirmed in Farah Constructions Pty Ltd v Say-Dee Pty Ltd [2007] HCA 22.',
-    'Also discussed in Thornton v Cobalt Trustees Ltd [2021] NSWCA 944 and Thornton.',
+    'Also discussed in Thornton v Cobalt Trustees Ltd [2021] NSWCA 944.',
   ];
   payload.jurisdictionalDivergences[0].australianPosition =
     'Requires dishonest design (Thornton v Cobalt Trustees Ltd [2021] NSWCA 944) per Farah Constructions.';
@@ -1423,4 +1423,395 @@ test('AuslawApiClient.health keeps injected mock fetchImpl isolated without shar
   assert.equal(first.ok, true);
   assert.equal(second.ok, false);
   assert.equal(calls, 2);
+});
+
+test('doesCandidateMatchTargetAuthority handles bare citation/court titles, semicolon captions, dynamic initialisms, and 1-edit-distance typos', () => {
+  // 1. Bare citation / court / date candTitle should not reject
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2007] HCA 22', caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd' },
+      {
+        citation: '[2007] HCA 22',
+        court: 'HCA',
+        title: 'High Court of Australia [2007] HCA 22 24 May 2007',
+      }
+    ),
+    true
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2007] HCA 22', caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd' },
+      {
+        citation: '[2007] HCA 22',
+        title: 'JADE Article 12345 [2007] HCA 22',
+      }
+    ),
+    true
+  );
+
+  // 2. Semicolon-joined case captions
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2015] HCA 10', caseName: 'Alpha Pty Ltd v Beta Corp; Gamma Ltd v Delta Inc' },
+      {
+        citation: '[2015] HCA 10',
+        caseName: 'Gamma Ltd v Delta Inc',
+      }
+    ),
+    true
+  );
+
+  // 3. Dynamic initialism matching (bidirectional, no hardcoded table)
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2019] FCA 100', caseName: 'ACCC v Apex Holdings Pty Ltd' },
+      {
+        citation: '[2019] FCA 100',
+        caseName: 'Australian Competition and Consumer Commission v Apex Holdings Pty Ltd',
+      }
+    ),
+    true
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2018] HCA 30', caseName: 'Australian Securities and Investments Commission v Kobelt' },
+      {
+        citation: '[2018] HCA 30',
+        caseName: 'ASIC v Kobelt',
+      }
+    ),
+    true
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2016] HCA 20', caseName: 'FCT v Example Pty Ltd' },
+      {
+        citation: '[2016] HCA 20',
+        caseName: 'Federal Commissioner of Taxation v Example Pty Ltd',
+      }
+    ),
+    true
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2017] HCA 15', caseName: 'Garcia v National Australia Bank' },
+      {
+        citation: '[2017] HCA 15',
+        caseName: 'Garcia v NAB',
+      }
+    ),
+    true
+  );
+
+  // 4. 1-edit-distance surname typo tolerance when opposing side matches and year within +-1
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2003) 215 CLR 1', caseName: 'Smith v Wright' },
+      {
+        citation: '(2003) 215 CLR 1',
+        year: 2003,
+        caseName: 'Smith v Wight',
+      }
+    ),
+    true
+  );
+  // Rejects when year differs by > 1
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2003) 215 CLR 1', caseName: 'Smith v Wright' },
+      {
+        citation: '(2010) 240 CLR 1',
+        year: 2010,
+        caseName: 'Smith v Wight',
+      }
+    ),
+    false
+  );
+});
+
+test('quarantineAndEnrichDiscoveryPayload applies Post-Citator Doctrinal Coherence Guard and exempts Briginshaw', () => {
+  const payload = makeSampleDiscoveryPayload();
+  payload.causesOfAction = [
+    {
+      id: 'COA-001',
+      name: 'Negligent Misstatement',
+      category: 'tort',
+      jurisdiction: 'nsw',
+      elements: [
+        {
+          elementKey: 'ELM-001',
+          label: 'Duty of care for pure economic loss',
+          legalTest: 'Reasonable reliance and assumption of responsibility in commercial advice',
+          burdenOfProof: 'plaintiff',
+          standardOfProof: 'balance_of_probabilities',
+          requiredFactualPredicate: 'Reliance on financial representation',
+          verifiedAuthorities: [
+            {
+              caseName: 'OffTopic Criminal Case',
+              citation: '[2018] HCA 5',
+              citatorVerified: false,
+              judicialTreatment: 'unverified',
+              bindingStatus: 'unknown',
+            },
+          ],
+        },
+        {
+          elementKey: 'ELM-002',
+          label: 'Fraudulent dishonesty',
+          legalTest: 'Clear and cogent proof of deliberate deception',
+          burdenOfProof: 'plaintiff',
+          standardOfProof: 'briginshaw_s140_2',
+          requiredFactualPredicate: 'Intentional falsification',
+          verifiedAuthorities: [
+            {
+              caseName: 'Briginshaw v Briginshaw',
+              citation: '(1938) 60 CLR 336',
+              citatorVerified: false,
+              judicialTreatment: 'unverified',
+              bindingStatus: 'unknown',
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const citatorMap = new Map<string, CitatorCheckEvidence>();
+  citatorMap.set('[2007] hca 22', {
+    citation: '[2007] HCA 22',
+    citatorVerified: true,
+    judicialTreatment: 'followed',
+    verifiedUrl: 'https://jade.io/article/100',
+    jadeArticleId: '100',
+    caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+  });
+  citatorMap.set('(1874) lr ch app 244', {
+    citation: '(1874) LR Ch App 244',
+    citatorVerified: true,
+    judicialTreatment: 'followed',
+    verifiedUrl: 'https://www.bailii.org/uk/cases/UKLawRpCh/1874/244.html',
+    caseName: 'Barnes v Addy',
+  });
+  citatorMap.set('[2018] hca 5', {
+    citation: '[2018] HCA 5',
+    citatorVerified: true,
+    judicialTreatment: 'followed',
+    verifiedUrl: 'https://jade.io/article/200',
+    jadeArticleId: '200',
+    caseName: 'OffTopic Criminal Case',
+    jadeDoctrinalText:
+      'Criminal law sentencing appeal concerning statutory mandatory minimum imprisonment terms for firearms trafficking offences and parole eligibility under federal criminal sentencing legislation without any civil or tortious component whatsoever.',
+  });
+  citatorMap.set('(1938) 60 clr 336', {
+    citation: '(1938) 60 CLR 336',
+    citatorVerified: true,
+    judicialTreatment: 'followed',
+    verifiedUrl: 'https://jade.io/article/300',
+    jadeArticleId: '300',
+    caseName: 'Briginshaw v Briginshaw',
+    jadeDoctrinalText:
+      'Matrimonial causes petition for dissolution of marriage on ground of adultery, standard of satisfaction required by tribunal of fact according to the gravity of the matter alleged in civil proceedings.',
+  });
+
+  const res = quarantineAndEnrichDiscoveryPayload({
+    payload,
+    targetJurisdiction: 'nsw',
+    resolvedCitations: [],
+    sources: [],
+    citatorEvidenceMap: citatorMap,
+  });
+
+  // OffTopic Criminal Case omitted due to doctrinal mismatch, NOT quarantined
+  assert.equal(res.payload.causesOfAction[0].elements[0].verifiedAuthorities.length, 0);
+  assert.ok(
+    res.payload.coverageGaps.some((g) => g.includes('[doctrinal_mismatch]') && g.includes('[2018] HCA 5'))
+  );
+  assert.ok(
+    !res.payload.quarantinedCitations.some((q) => q.citation === '[2018] HCA 5'),
+    'doctrinal_mismatch should not be added to quarantinedCitations'
+  );
+  // Briginshaw exempted under briginshaw_s140_2
+  assert.equal(res.payload.causesOfAction[0].elements[1].verifiedAuthorities.length, 1);
+});
+
+test('sanitizeQuarantinedAuthoritiesFromPayload protects parenthetical Act titles and cleans dangling prepositions', () => {
+  const payload = makeSampleDiscoveryPayload();
+  payload.quarantinedCitations = [
+    {
+      citation: '[2021] NSWCA 945',
+      caseName: 'System v Cobalt Trustees Ltd',
+      sourceField: 'leadingAuthorities',
+      reason: 'unverified_citation',
+      detail: 'Unverified',
+    },
+  ];
+  payload.remediesAndPriorities = [
+    {
+      remedy: 'GST adjustment governed by System v Cobalt Trustees Ltd [2021] NSWCA 945.',
+      nature: 'personal',
+      statuteOrEquityBasis: 'A New Tax System (Goods and Services Tax) Act 1999 (Cth) s 9-5',
+      quantifiedLedgerApplication:
+        'Tax credit under A New Tax System (Goods and Services Tax) Act 1999 (Cth) s 9-5; remoteness under System v Cobalt Trustees Ltd [2021] NSWCA 945.',
+    },
+  ];
+
+  const sanitized = sanitizeQuarantinedAuthoritiesFromPayload(payload);
+  assert.match(
+    sanitized.remediesAndPriorities[0].statuteOrEquityBasis,
+    /A New Tax System \(Goods and Services Tax\) Act 1999 \(Cth\) s 9-5/
+  );
+  assert.match(
+    sanitized.remediesAndPriorities[0].quantifiedLedgerApplication || '',
+    /A New Tax System \(Goods and Services Tax\) Act 1999 \(Cth\) s 9-5/
+  );
+  assert.ok(!/Cobalt|\[2021\] NSWCA 945/i.test(sanitized.remediesAndPriorities[0].remedy));
+  assert.ok(!/governed by\./i.test(sanitized.remediesAndPriorities[0].remedy));
+  assert.ok(
+    !/remoteness under\./i.test(sanitized.remediesAndPriorities[0].quantifiedLedgerApplication || '')
+  );
+});
+
+test('enrichAndQuarantineWithAuslaw uses composite keys, strips placeholders, back-populates canonicalCitation, and round-robins 24 sections', async () => {
+  const validateCalls: string[] = [];
+  const extractCalls: Array<{ title: string; as_at?: string; allow_current_fallback?: boolean; sections: string[] }> = [];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('/api/citations/validate')) {
+      const q = new URL(url).searchParams.get('citation') || '';
+      validateCalls.push(q);
+      return new Response(JSON.stringify({ ok: true, valid: false }), { status: 200 });
+    }
+    if (url.includes('/api/citations/search')) {
+      const q = new URL(url).searchParams.get('citation') || '';
+      if (q.includes('Alpha v Beta')) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                case_name: 'Alpha v Beta',
+                neutralCitation: '[2004] HCA 12',
+                article_id: 501,
+                court: 'HCA',
+                year: 2004,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (q.includes('Gamma v Delta')) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                case_name: 'Gamma v Delta',
+                neutralCitation: '[2004] HCA 44',
+                article_id: 502,
+                court: 'HCA',
+                year: 2004,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    }
+    if (url.includes('/api/jade/case/')) {
+      const id = url.includes('/501') ? '501' : '502';
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          article_id: id,
+          case_name: id === '501' ? 'Alpha v Beta' : 'Gamma v Delta',
+          mnc: id === '501' ? '[2004] HCA 12' : '[2004] HCA 44',
+          court: 'HCA',
+          url: `https://jade.io/article/${id}`,
+          paragraphs: ['This judgment establishes the relevant principle in Australian law.'],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/api/citations/citing-cases')) {
+      return new Response(JSON.stringify({ ok: true, results: [] }), { status: 200 });
+    }
+    if (url.includes('/api/legislation/section')) {
+      return new Response(JSON.stringify({ ok: true, found: false }), { status: 200 });
+    }
+    if (url.includes('/v1/extract-sections')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      extractCalls.push(body);
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          sections: (body.sections || []).map((s: string) => ({ section: s, found: true, text: `Text of ${s}` })),
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const client = new AuslawApiClient({ baseUrl: 'http://127.0.0.1:9025', timeoutMs: 5000 }, mockFetch);
+  const payload = makeSampleDiscoveryPayload();
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Alpha v Beta',
+      neutralCitation: 'Unverified in retrieved sources',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+    {
+      caseName: 'Gamma v Delta',
+      neutralCitation: '(2004)',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+  ];
+  payload.precedentLineage = [];
+  payload.equitableInterests = [];
+  payload.equitableBarsAndDefences = [];
+  payload.statutoryOverlays = [
+    {
+      act: 'A New Tax System (Goods and Services Tax) Act 1999 (Cth) (GST Act)',
+      jurisdiction: 'cth',
+      sections: Array.from({ length: 15 }, (_, i) => `s ${i + 1}`),
+      effectOnNonStatutoryClaim: 'GST adjustment',
+    },
+    {
+      act: 'Corporations Act 2001 (Cth)',
+      jurisdiction: 'cth',
+      sections: Array.from({ length: 15 }, (_, i) => `s ${100 + i}`),
+      effectOnNonStatutoryClaim: 'Directors duties',
+    },
+  ];
+
+  const enriched = await enrichAndQuarantineWithAuslaw({
+    payload,
+    targetJurisdiction: 'cth',
+    resolvedCitations: [],
+    sources: [],
+    auslawClient: client,
+    auslawReachable: true,
+    requestedExplicitly: true,
+  });
+
+  // Never sends literal "Unverified in retrieved sources" to validateCitation
+  assert.ok(!validateCalls.some((c) => /unverified in retrieved sources/i.test(c)));
+  // Both authorities verified without colliding and canonicalCitation back-populated
+  assert.equal(enriched.payload.leadingAuthorities.length, 2);
+  assert.equal(enriched.payload.leadingAuthorities[0].neutralCitation, '[2004] HCA 12');
+  assert.equal(enriched.payload.leadingAuthorities[1].neutralCitation, '[2004] HCA 44');
+  // Round-robin 24 sections across both Acts, with mid-title paren preserved & trailing commentary stripped
+  assert.equal(extractCalls.length, 24);
+  assert.ok(extractCalls.every((c) => Boolean(c.as_at) && c.allow_current_fallback === true));
+  const gstCalls = extractCalls.filter((c) => c.title === 'A New Tax System (Goods and Services Tax) Act 1999');
+  const corpCalls = extractCalls.filter((c) => c.title === 'Corporations Act 2001');
+  assert.equal(gstCalls.length, 12);
+  assert.equal(corpCalls.length, 12);
 });

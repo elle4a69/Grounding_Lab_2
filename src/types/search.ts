@@ -363,6 +363,7 @@ export interface RemedyAndPrioritySpec {
   doubleRecoveryBar?: string;
   priorityAndThirdPartyRules?: string;
   statuteOrEquityBasis: string;
+  quantifiedLedgerApplication?: string;
 }
 
 export interface StatutoryOverlaySpec {

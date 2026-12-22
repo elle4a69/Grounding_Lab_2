@@ -639,7 +639,7 @@ async function runStructuredExtractionStage(params: {
   const normalizedUserSchema = normalizeToGeminiSchema(params.config.responseSchema);
   const structPrompt = [
     'Extract a strictly accurate JSON object conforming to the target schema using ONLY the grounded evidence below.',
-    'Do not fabricate facts not present in the grounded evidence. If a required field lacks evidence, state "Unverified in retrieved sources" or an empty array.',
+    'Do not fabricate facts not present in the grounded evidence. If a required array or citation field lacks grounded evidence, emit an empty array [] or omit the ungrounded item — NEVER emit "Unverified in retrieved sources" or "Unverified..." placeholder strings inside arrays or citation fields.',
     `Original search prompt: ${params.resolvedPrompt}`,
     `Grounded evidence:\n${params.groundedAnswerText}`,
     `Sources:\n${params.sources
@@ -2746,6 +2746,7 @@ export const LEGAL_DISCOVERY_RESPONSE_SCHEMA: Record<string, unknown> = {
           doubleRecoveryBar: { type: 'string' },
           priorityAndThirdPartyRules: { type: 'string' },
           statuteOrEquityBasis: { type: 'string' },
+          quantifiedLedgerApplication: { type: 'string' },
         },
         required: ['remedy', 'nature', 'statuteOrEquityBasis'],
       },
@@ -2825,12 +2826,22 @@ export const LEGAL_DISCOVERY_RESPONSE_SCHEMA: Record<string, unknown> = {
   ],
 };
 
+function isUnverifiedPlaceholder(value: string): boolean {
+  const s = value.trim();
+  return !s || /^unverified\b/i.test(s) || /unverified in retrieved sources/i.test(s);
+}
+
+function cleanNonPlaceholderString(value: unknown): string {
+  const s = String(value ?? '').trim();
+  return isUnverifiedPlaceholder(s) ? '' : s;
+}
+
 function normalizeStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of value) {
-    const s = String(item ?? '').trim();
+    const s = cleanNonPlaceholderString(item);
     if (!s) continue;
     const key = s.toLowerCase();
     if (!seen.has(key)) {
@@ -2893,8 +2904,8 @@ export function normalizeElementList(raw: unknown, prefix: string): LegalElement
       .map((a): VerifiedAuthorityRef | null => {
         if (!a || typeof a !== 'object') return null;
         const ar = a as Record<string, unknown>;
-        const caseName = String(ar.caseName ?? '').trim();
-        const citation = String(ar.citation ?? '').trim();
+        const caseName = cleanNonPlaceholderString(ar.caseName);
+        const citation = cleanNonPlaceholderString(ar.citation);
         if (!caseName && !citation) return null;
         return {
           caseName: caseName || citation,
@@ -2985,7 +2996,7 @@ function buildEmptyFailClosedDiscoveryPayload(params: {
   };
 }
 
-function normalizeLegalDiscoveryPayload(
+export function normalizeLegalDiscoveryPayload(
   structuredOutput: unknown,
   run: SearchRunRecord,
   options: {
@@ -3073,8 +3084,8 @@ function normalizeLegalDiscoveryPayload(
         .map((item): LeadingAuthorityRecord | null => {
           if (!item || typeof item !== 'object') return null;
           const rec = item as Record<string, unknown>;
-          const caseName = String(rec.caseName ?? '').trim();
-          const neutralCitation = String(rec.neutralCitation ?? '').trim();
+          const caseName = cleanNonPlaceholderString(rec.caseName);
+          const neutralCitation = cleanNonPlaceholderString(rec.neutralCitation);
           if (!caseName && !neutralCitation) return null;
           return {
             caseName: caseName || neutralCitation,
@@ -3108,10 +3119,10 @@ function normalizeLegalDiscoveryPayload(
               name
             );
           const hasStatutorySignal =
-            /\b(?:ACL|Australian Consumer Law|[A-Z][A-Za-z0-9'&-]{1,30}(?:\s+[A-Za-z0-9'&-]{1,30}){0,6}\s+Act\s+(?:1[5-9]|20)\d{2})\b/i.test(
+            /\b(?:ACL|Australian Consumer Law|[A-Z][A-Za-z0-9'&-]{0,30}(?:\s+(?:of|and|the|for|in|on|to|with|by|at|or|as|a|an|\([A-Za-z0-9\s'&-]{1,45}\)|[A-Z][A-Za-z0-9'&-]{0,30})){0,10}\s+(?:Act|Code|Regulations?|Rules|Ordinance)\s+(?:1[5-9]|20)\d{2})\b/i.test(
               name
             ) ||
-            (/\b(?:ACL|Australian Consumer Law|[A-Z][A-Za-z0-9'&-]{1,30}(?:\s+[A-Za-z0-9'&-]{1,30}){0,6}\s+Act\s+(?:1[5-9]|20)\d{2})\b/i.test(
+            (/\b(?:ACL|Australian Consumer Law|[A-Z][A-Za-z0-9'&-]{0,30}(?:\s+(?:of|and|the|for|in|on|to|with|by|at|or|as|a|an|\([A-Za-z0-9\s'&-]{1,45}\)|[A-Z][A-Za-z0-9'&-]{0,30})){0,10}\s+(?:Act|Code|Regulations?|Rules|Ordinance)\s+(?:1[5-9]|20)\d{2})\b/i.test(
               primaryAuthText
             ) &&
               !/\[\d{4}\]\s+[A-Z]{2,8}\s+\d+|\(\d{4}\)\s+\d+\s+[A-Z]{2,8}\s+\d+/.test(primaryAuthText));
@@ -3167,8 +3178,8 @@ function normalizeLegalDiscoveryPayload(
         .map((item): PrecedentLineageEntry | null => {
           if (!item || typeof item !== 'object') return null;
           const rec = item as Record<string, unknown>;
-          const authority = String(rec.authority ?? '').trim();
-          const citation = String(rec.citation ?? '').trim();
+          const authority = cleanNonPlaceholderString(rec.authority);
+          const citation = cleanNonPlaceholderString(rec.citation);
           if (!authority && !citation) return null;
           const roleRaw = String(rec.role ?? '').toLowerCase();
           const role: PrecedentLineageEntry['role'] =
@@ -3267,6 +3278,10 @@ function normalizeLegalDiscoveryPayload(
               ? { priorityAndThirdPartyRules: rec.priorityAndThirdPartyRules.trim() }
               : {}),
             statuteOrEquityBasis: String(rec.statuteOrEquityBasis ?? '').trim(),
+            ...(typeof rec.quantifiedLedgerApplication === 'string' &&
+            rec.quantifiedLedgerApplication.trim()
+              ? { quantifiedLedgerApplication: rec.quantifiedLedgerApplication.trim() }
+              : {}),
           };
         })
         .filter((v): v is RemedyAndPrioritySpec => v !== null)
@@ -3461,7 +3476,7 @@ export function buildCleanAuslawSearchQuery(
   const cueMatches: string[] = [];
   const statuteMatches =
     combinedRaw.match(
-      /\b(?:[A-Z][A-Za-z0-9'&-]+(?:\s+(?:of|and|the|for|in|on|to|[A-Z][A-Za-z0-9'&-]+)){0,6}\s+(?:Act|Code|Regulations?|Rules)\s+(?:1[5-9]|20)\d{2}(?:\s*\((?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?|s{1,2}\s+\d+(?:-\d+)?[A-Za-z0-9()]*|Schedule\s+\d+[A-Za-z]?)\b/g
+      /\b(?:[A-Z][A-Za-z0-9'&-]{0,30}(?:\s+(?:of|and|the|for|in|on|to|with|by|at|or|as|a|an|\([A-Za-z0-9\s'&-]{1,45}\)|[A-Z][A-Za-z0-9'&-]{0,30})){0,10}\s+(?:Act|Code|Regulations?|Rules|Ordinance)\s+(?:1[5-9]|20)\d{2}(?:\s*\((?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?|s{1,2}\s+\d+(?:-\d+)?[A-Za-z0-9()]*|Schedule\s+\d+[A-Za-z]?)\b/g
     ) || [];
   for (const m of statuteMatches.slice(0, 3)) {
     const trimmed = m.trim();
@@ -3598,12 +3613,12 @@ export function buildLegalDiscoveryPromptSections(params: {
     ...(factSummary ? [`Fact Summary / Pre-Verified Chronology Context:\n${factSummary}`] : []),
     ...(auslawEvidenceNote ? [auslawEvidenceNote] : []),
     `Extract strictly grounded Australian legal doctrine covering only the claims, doctrines, and statutes raised by the facts across all 9 Australian jurisdictions (cth, nsw, vic, qld, wa, sa, tas, act, nt) and all relevant practice areas:
-1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (2-4 elements per cause where supported: elementKey, label, legalTest, burdenOfProof, standardOfProof, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]).
+1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (2-4 elements per cause where supported: elementKey, label, legalTest, burdenOfProof, standardOfProof, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]). Each element's verifiedAuthorities[] must contain ONLY authorities directly supporting that specific cause of action and element doctrine (NEVER pad unrelated doctrines with authorities from other causes or pillars).
 2. Equitable Interests & Doctrines (equitableInterests[]): where raised by the facts, personal/proprietary/hybrid interests (including equitable rescission ab initio with restitutio in integrum and pecuniary adjustments, equitable estoppel, fiduciary/accessorial claims, unconscionable dealing, and constructive/resulting trusts or liens), ELM-### elements, thresholdRequirements[], and priorityAndNoticeRules.
 3. Precedent Lineage (precedentLineage[]): foundational authorities through High Court of Australia reception, binding intermediate appellate authority, and statutory modification relevant to the matter.
 4. Jurisdictional Divergences (jurisdictionalDivergences[]): contrast governing Australian doctrine with materially divergent UK/US or interstate/territory rules engaged by the claim family. NEVER present rejected overseas doctrine as binding Australian law.
 5. Equitable Bars & Defences (equitableBarsAndDefences[]): applicable equitable bars, common-law defences, and statutory defences raised by the facts (e.g. laches, acquiescence, unclean hands, affirmation/election, change of position, bona fide purchaser for value without notice, hardship, contributory negligence, proportionate liability, illegality, limitation bars, or contractual/statutory exclusions).
-6. Remedies & Priorities (remediesAndPriorities[]): personal vs proprietary remedies, election requirements, double-recovery bars, and statutory/register priorities where relevant.
+6. Remedies & Priorities (remediesAndPriorities[]): personal vs proprietary remedies, election requirements, double-recovery bars, and statutory/register priorities where relevant. When factSummary contains quantitative financial, tax, debt, withheld-milestone, or interest figures, populate quantifiedLedgerApplication with the exact quantitative application of those figures to each remedy.
 7. Statutory Overlays (statutoryOverlays[]) & Legislation (legislation[], statutoryLineage[]): applicable Commonwealth, State, or Territory statutes modifying or interacting with claims raised by the facts. Pure common-law/equity claims do NOT require statutoryLineage[].
 8. Limitation Periods (limitationPeriods[] + limitationPeriodDetails[]): jurisdiction-specific statutory limitation periods, equitable laches / statutory-analogy rules, accrual triggers, and fraud/concealment postponement.
 9. Australian Legal Accuracy Guardrails:
@@ -3612,7 +3627,7 @@ export function buildLegalDiscoveryPromptSections(params: {
    (iii) contributory negligence does not apply to strict contractual obligations at Australian common law (where no concurrent tortious duty of care exists), and federal statutory apportionment (carving out intentional/fraudulent contraventions) must be distinguished from State/Territory Civil Liability/Wrongs Acts;
    (iv) limitationPeriodDetails must distinguish contract breach accrual from first accrual of actual, non-contingent loss (never "awareness of damage" unless an express statutory discoverability or fraud/concealment postponement rule applies) and bind limitation periods to remedial sections rather than bare prohibition sections;
    (v) jurisdictionalDivergences must contrast governing Australian doctrine with materially divergent UK/US or interstate rules engaged by the claim family.
-10. ZERO FABRICATED CITATIONS: NEVER include any case or citation in leadingAuthorities[], precedentLineage[], or elements[].verifiedAuthorities[] unless verified in retrieved sources. If a queried case or statute is fictitious or unverified, exclude it from authority arrays and flag it explicitly in coverageGaps[] and commentary[].`,
+10. ZERO FABRICATED CITATIONS & ZERO PLACEHOLDERS: NEVER include any case or citation in leadingAuthorities[], precedentLineage[], or elements[].verifiedAuthorities[] unless verified in retrieved sources, and NEVER pad unrelated elements with cross-doctrine authorities. NEVER emit "Unverified in retrieved sources" or "Unverified..." placeholder strings inside authority arrays or citation fields (emit [] instead). If a queried case or statute is fictitious or unverified, exclude it from authority arrays and flag it explicitly in coverageGaps[] and commentary[].`,
   ];
 }
 
@@ -3830,7 +3845,7 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
 
       const provisionMatches =
         combinedStatutoryText.match(
-          /\b(?:(?:Australian\s+Consumer\s+Law|ACL|National\s+Credit\s+Code|NCC)|[A-Z][A-Za-z0-9'&-]+(?:\s+(?:of|and|the|for|in|on|to|[A-Z][A-Za-z0-9'&-]+)){0,6}\s+(?:Act|Code|Regulations?|Rules)\s+(?:1[5-9]|20)\d{2}(?:\s*\((?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?)\s*(?:,?\s*(?:Schedule|Sch)\.?\s*\d+[A-Za-z]?)?\s*(?:,?\s*(?:ss?|sections?|regs?|regulations?|cls?|clauses?)\.?\s*\d+(?:-[A-Za-z0-9]+)?[A-Za-z0-9()]*)?/gi
+          /\b(?:(?:Australian\s+Consumer\s+Law|ACL|National\s+Credit\s+Code|NCC)|[A-Z][A-Za-z0-9'&-]{0,30}(?:\s+(?:of|and|the|for|in|on|to|with|by|at|or|as|a|an|\([A-Za-z0-9\s'&-]{1,45}\)|[A-Z][A-Za-z0-9'&-]{0,30})){0,10}\s+(?:Act|Code|Regulations?|Rules|Ordinance)\s+(?:1[5-9]|20)\d{2}(?:\s*\((?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?)\s*(?:,?\s*(?:Schedule|Sch)\.?\s*\d+[A-Za-z]?)?\s*(?:,?\s*(?:ss?|sections?|regs?|regulations?|cls?|clauses?)\.?\s*\d+(?:-[A-Za-z0-9]+)?[A-Za-z0-9()]*)?/gi
         ) || [];
 
       const seenProvisions = new Set<string>();
@@ -4024,9 +4039,17 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
 
       // Run 2 fast-tier doctrinal searchCases calls (federate_austlii: false, includeJade: true)
       const primarySearchQuery = buildCleanAuslawSearchQuery(question, factSummary, claimType);
-      const secondarySearchQuery = factSummary
-        ? buildCleanAuslawSearchQuery(factSummary, undefined, claimType)
-        : '';
+      const pillarDoctrinalSeeds: Record<string, string> = {
+        statutory: 'statutory contravention accessorial liability pecuniary compensation limitation',
+        common_law: 'breach of contract collateral warranty deceit negligent misstatement remoteness',
+        equity: 'equitable rescission fiduciary duty unconscionable dealing estoppel laches',
+        mixed: 'concurrent statutory common law equitable rescission damages limitation',
+      };
+      const secondarySearchQuery = buildCleanAuslawSearchQuery(
+        `${pillarDoctrinalSeeds[claimType] || pillarDoctrinalSeeds.mixed} ${factSummary || question}`,
+        question,
+        claimType
+      );
       const searchQueries = [primarySearchQuery];
       if (
         secondarySearchQuery &&
@@ -4171,7 +4194,7 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
     strictDomains: params.strictDomains ?? true,
     strictCitations: true,
     rubricCriteria: [
-      'Every cause of action and equitable interest must specify Australian ELM-### elements, burden of proof, standard of proof (including Briginshaw / Evidence Act s 140(2) for fraud/dishonesty), and verified authorities.',
+      'Every cause of action and equitable interest must specify Australian ELM-### elements, burden of proof, standard of proof (including Briginshaw / Evidence Act s 140(2) for fraud/dishonesty), and verified authorities directly supporting that specific element doctrine (no cross-doctrine padding).',
       'Flag explicit Australia-vs-overseas and interstate/territory divergences relevant to the facts across the 9 Australian jurisdictions rather than presenting overseas law as binding.',
       'Never include fabricated or unverified citations in leadingAuthorities, precedentLineage, or element verifiedAuthorities.',
       'Do not rely on blocked or low-authority crowd-sourced websites.',

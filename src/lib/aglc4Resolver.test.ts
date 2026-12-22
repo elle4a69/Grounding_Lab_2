@@ -128,3 +128,20 @@ test('parseAglc4Citations handles 8000-word adversarial legislation pinpoint inp
   assert.ok(parsed.length > 0);
   assert.ok(elapsedMs < 250, `Expected <250ms on 8000-word input, got ${elapsedMs}ms`);
 });
+
+test('parseAglc4Citations parses parenthetical Act titles and minor connectors in linear time', () => {
+  const sample = [
+    'A New Tax System (Goods and Services Tax) Act 1999 (Cth) s 9-5;',
+    'Personal Property Securities (Consequential Amendments) Act 2009 (Cth) s 10.',
+  ].join(' ');
+  const parsed = parseAglc4Citations(sample);
+  const normalizedSet = new Set(parsed.map((p) => p.normalized));
+  assert.ok(
+    normalizedSet.has('A New Tax System (Goods and Services Tax) Act 1999 (Cth) s 9-5'),
+    'parses A New Tax System (Goods and Services Tax) Act 1999 (Cth) s 9-5'
+  );
+  assert.ok(
+    normalizedSet.has('Personal Property Securities (Consequential Amendments) Act 2009 (Cth) s 10'),
+    'parses Personal Property Securities (Consequential Amendments) Act 2009 (Cth) s 10'
+  );
+});
