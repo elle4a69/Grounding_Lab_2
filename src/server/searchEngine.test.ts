@@ -137,8 +137,9 @@ test('buildLegalDiscoveryPromptSections enforces pillar purity, multi-jurisdicti
   assert.match(commonLawSections, /FORBID emitting category: "statutory"/i);
   assert.match(commonLawSections, /Applicable Jurisdictions.*VIC, CTH/i);
   assert.match(commonLawSections, /Supreme Court of Victoria/i);
-  assert.match(commonLawSections, /Astley v Austrust/i);
-  assert.match(commonLawSections, /Wardley/i);
+  assert.ok(!/Astley v Austrust|Wardley/i.test(commonLawSections));
+  assert.match(commonLawSections, /strict contractual obligations/i);
+  assert.match(commonLawSections, /actual, non-contingent loss/i);
   assert.match(commonLawSections, /briginshaw_s140_2/i);
 
   const equitySections = buildLegalDiscoveryPromptSections({
@@ -251,4 +252,22 @@ test('stripAuslawLeadsForSearchRetry strips local AusLaw :9025 citator leads wit
   assert.match(stripped, /MANDATORY TOOL INVOCATION/);
   // Original string remains untouched
   assert.match(original, /Supplementary local AusLaw :9025 citator leads/);
+});
+
+test('buildCleanAuslawSearchQuery strips role legends, redaction tags, and event/claim IDs while sampling across factSummary lines', () => {
+  const factSummary = [
+    'Party & Officer Role Legend: [APPLICANT] = Acme Pty Ltd; [RESPONDENT] = Zenith Corp; [OFFICER_1] = Jane Doe.',
+    '',
+    'EVT-001 [APPLICANT] executed franchise agreement with [RESPONDENT] in Melbourne.',
+    'CTR-002 [OFFICER_1] misrepresented turnover projections in exhibit bundle.',
+    'GAP-003 [WITNESS_1] confirmed insolvency and uncommercial transfer [REG_ID].',
+  ].join('\n');
+
+  const cleaned = buildCleanAuslawSearchQuery('Assess claims', factSummary, 'mixed');
+
+  assert.ok(!/Legend|APPLICANT|RESPONDENT|OFFICER_1|WITNESS_1|REG_ID|EVT-001|CTR-002|GAP-003/i.test(cleaned));
+  assert.match(cleaned, /franchise/i);
+  assert.match(cleaned, /misrepresented|turnover/i);
+  assert.match(cleaned, /insolvency|uncommercial/i);
+  assert.ok(cleaned.length <= 180);
 });

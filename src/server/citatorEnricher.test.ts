@@ -7,6 +7,7 @@ import {
   isJadeSearchResultsUrl,
   parseStatutoryAuthorityTarget,
   quarantineAndEnrichDiscoveryPayload,
+  sanitizeQuarantinedAuthoritiesFromPayload,
   selectSubstantiveParagraph,
   type CitatorCheckEvidence,
 } from './citatorEnricher.ts';
@@ -1118,4 +1119,294 @@ test('quarantineAndEnrichDiscoveryPayload retains linked distinguished authoriti
   assert.equal(result.payload.leadingAuthorities.length, 1);
   assert.equal(result.payload.leadingAuthorities[0].neutralCitation, '[2016] HCA 10');
   assert.equal(result.payload.leadingAuthorities[0].judicialTreatment, 'distinguished');
+});
+
+test('doesCandidateMatchTargetAuthority normalizes court objects/descriptive strings and allows pre-1987 CLR UKPC + optional year prefix', () => {
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2007] HCA 22', caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd' },
+      {
+        caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+        court: { code: 'HCA', name: 'High Court of Australia' },
+      }
+    ),
+    true
+  );
+
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[2007] HCA 22', caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd' },
+      {
+        caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+        court: 'High Court of Australia',
+      }
+    ),
+    true
+  );
+
+  // Pre-Australia Act 1986 CLR report from Privy Council (1977)
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1977) 180 CLR 266', caseName: 'Sample Pre-1987 Case v Crown' },
+      {
+        caseName: 'Sample Pre-1987 Case v Crown',
+        court: 'UKPC',
+        reportedCitation: '180 CLR 266',
+        year: 1977,
+      }
+    ),
+    true
+  );
+
+  // Strict neutral citation [1977] HCA 40 still rejects UKPC neutral citation
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '[1977] HCA 40', caseName: 'Sample Pre-1987 Case v Crown' },
+      {
+        caseName: 'Sample Pre-1987 Case v Crown',
+        court: 'UKPC',
+        neutralCitation: '[1977] UKPC 40',
+      }
+    ),
+    false
+  );
+});
+
+test('enrichAndQuarantineWithAuslaw verifies hitParallelMnc past JADE search URL, falls back to caseName+citation, and counts sectionsVerifiedAsAt without asAtDate', async () => {
+  const seenValidateCalls: Array<{ citation: string; jadeOnly: string }> = [];
+  const seenSectionCalls: Array<{ act: string; section?: string; schedule?: string; jurisdiction?: string; as_at?: string }> = [];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const urlStr = String(input);
+    if (urlStr.includes('/api/citations/validate')) {
+      const u = new URL(urlStr);
+      const cit = u.searchParams.get('citation') || '';
+      const jadeOnly = u.searchParams.get('jade_only') || 'false';
+      seenValidateCalls.push({ citation: cit, jadeOnly });
+
+      if (cit === '[2005] HCA 55') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            case_name: 'Alpha Holdings Pty Ltd v Beta Corp',
+            court: { code: 'HCA', name: 'High Court of Australia' },
+            canonical_url: 'https://jade.io/article/55001',
+            article_id: '55001',
+          }),
+          { status: 200 }
+        );
+      }
+      if (cit === 'Gamma Ltd v Delta Pty Ltd (2012) 246 CLR 100') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            case_name: 'Gamma Ltd v Delta Pty Ltd',
+            court: 'High Court of Australia',
+            canonical_url: 'https://jade.io/article/55002',
+            citation: '(2012) 246 CLR 100',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, valid: false }), { status: 200 });
+    }
+
+    if (urlStr.includes('/api/citations/search')) {
+      const u = new URL(urlStr);
+      const cit = u.searchParams.get('citation') || '';
+      if (cit === '(2005) 222 CLR 1') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            results: [
+              {
+                case_name: 'Alpha Holdings Pty Ltd v Beta Corp',
+                neutral_citation: '[2005] HCA 55',
+                reported_citation: '(2005) 222 CLR 1',
+                url: 'https://jade.io/search/2005+222+CLR+1',
+                court: 'HCA',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, results: [] }), { status: 200 });
+    }
+
+    if (urlStr.includes('/api/legislation/section')) {
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        act: string;
+        section?: string;
+        schedule?: string;
+        jurisdiction?: string;
+        as_at?: string;
+      };
+      seenSectionCalls.push(body);
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          found: true,
+          text: `Enacted text for ${body.act} s ${body.section}`,
+          source_url: 'https://www.legislation.gov.au/C2004A00818/latest/text',
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (urlStr.includes('/api/citations/citing-cases')) {
+      return new Response(JSON.stringify({ ok: true, results: [] }), { status: 200 });
+    }
+
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const client = new AuslawApiClient({ baseUrl: 'http://127.0.0.1:9025', timeoutMs: 5000 }, mockFetch);
+  const payload = makeSampleDiscoveryPayload();
+  payload.causesOfAction = [];
+  payload.equitableInterests = [];
+  payload.precedentLineage = [];
+  payload.equitableBarsAndDefences = [];
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Alpha Holdings Pty Ltd v Beta Corp',
+      neutralCitation: '(2005) 222 CLR 1',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+    {
+      caseName: 'Gamma Ltd v Delta Pty Ltd',
+      neutralCitation: '(2012) 246 CLR 100',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+  ];
+  payload.statutoryOverlays = [
+    {
+      act: 'Corporations Act 2001 (Cth)',
+      jurisdiction: 'cth',
+      sections: ['s 180', 's 181'],
+      effectOnNonStatutoryClaim: 'Statutory directors duties overlay.',
+    },
+  ];
+  payload.legislation = [
+    {
+      act: 'Corporations Act 2001 (Cth)',
+      sections: ['s 180', 's 1317E'],
+    },
+  ];
+
+  const { payload: enriched, adapterStatus } = await enrichAndQuarantineWithAuslaw({
+    payload,
+    targetJurisdiction: 'cth',
+    resolvedCitations: [],
+    sources: [],
+    auslawClient: client,
+    auslawReachable: true,
+    requestedExplicitly: true,
+  });
+
+  assert.equal(enriched.leadingAuthorities.length, 2);
+  assert.equal(enriched.leadingAuthorities[0].verifiedUrl, 'https://jade.io/article/55001');
+  assert.equal(enriched.leadingAuthorities[1].verifiedUrl, 'https://jade.io/article/55002');
+  // Reported citations should only call jade_only=true (never jade_only=false)
+  assert.ok(seenValidateCalls.every((c) => c.jadeOnly === 'true'));
+  // Deduplicated across statutoryOverlays (180, 181) and legislation (180, 1317E) => 3 unique sections
+  assert.equal(seenSectionCalls.length, 3);
+  assert.equal(adapterStatus.sectionsVerifiedAsAt, 3);
+  assert.equal(enriched.statutoryOverlays[0].asAtVerified, true);
+});
+
+test('sanitizeQuarantinedAuthoritiesFromPayload scrubs genuinely quarantined authorities while exempting verified ones and preserving gaps', () => {
+  const payload = makeSampleDiscoveryPayload();
+  payload.equitableInterests[0].elements[0].verifiedAuthorities =
+    payload.equitableInterests[0].elements[0].verifiedAuthorities.filter(
+      (a) => a.citation !== '[2021] NSWCA 944'
+    );
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+      neutralCitation: '[2007] HCA 22',
+      courtLevel: 'HCA',
+      bindingStatus: 'binding',
+      verifiedInSources: true,
+      officialDomainVerified: true,
+    },
+  ];
+  payload.quarantinedCitations = [
+    {
+      citation: '[2021] NSWCA 944',
+      caseName: 'Thornton v Cobalt Trustees Ltd',
+      sourceField: 'equitableInterests',
+      reason: 'unverified_citation',
+      detail: 'Unverified.',
+    },
+    {
+      citation: '[2007] HCA 22',
+      caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+      sourceField: 'duplicate_field',
+      reason: 'unverified_citation',
+      detail: 'Survived elsewhere.',
+    },
+  ];
+  payload.coverageGaps = ['[unverified_citation] Quarantined Thornton v Cobalt Trustees Ltd [2021] NSWCA 944'];
+  payload.commentary = [
+    'Confirmed in Farah Constructions Pty Ltd v Say-Dee Pty Ltd [2007] HCA 22.',
+    'Also discussed in Thornton v Cobalt Trustees Ltd [2021] NSWCA 944 and Thornton.',
+  ];
+  payload.jurisdictionalDivergences[0].australianPosition =
+    'Requires dishonest design (Thornton v Cobalt Trustees Ltd [2021] NSWCA 944) per Farah Constructions.';
+  payload.resolvedCitations = [
+    {
+      kind: 'neutral_case',
+      raw: '[2021] NSWCA 944',
+      normalized: '[2021] NSWCA 944',
+      resolved: false,
+      isOfficialDomain: false,
+      isGovAu: false,
+      isJadeIo: false,
+      matchScore: 0,
+    },
+    {
+      kind: 'neutral_case',
+      raw: '[2007] HCA 22',
+      normalized: '[2007] HCA 22',
+      resolved: true,
+      isOfficialDomain: true,
+      isGovAu: false,
+      isJadeIo: true,
+      matchScore: 100,
+    },
+  ];
+
+  const epistemic = {
+    confidence: 'medium' as const,
+    confidenceRationale: 'Grounded in Farah Constructions; unverified Thornton v Cobalt Trustees Ltd [2021] NSWCA 944 excluded.',
+    coverageGaps: [],
+    conflicts: [],
+    dataFreshness: {
+      newestDate: '2026-01-01',
+      oldestDate: '2007-01-01',
+      summary: 'Includes [2021] NSWCA 944 and [2007] HCA 22.',
+    },
+  };
+
+  const sanitized = sanitizeQuarantinedAuthoritiesFromPayload(payload, epistemic);
+
+  assert.ok(!/Thornton|Cobalt|\[2021\] NSWCA 944/i.test(sanitized.commentary.join(' ')));
+  assert.match(sanitized.commentary[0], /Farah Constructions/);
+  assert.ok(!/Thornton|\[2021\] NSWCA 944/i.test(sanitized.jurisdictionalDivergences[0].australianPosition));
+  assert.match(sanitized.jurisdictionalDivergences[0].australianPosition, /Farah Constructions/);
+  assert.equal(sanitized.resolvedCitations?.length, 1);
+  assert.equal(sanitized.resolvedCitations?.[0].normalized, '[2007] HCA 22');
+  assert.ok(!/Thornton|\[2021\] NSWCA 944/i.test(epistemic.confidenceRationale));
+  assert.ok(!/\[2021\] NSWCA 944/i.test(epistemic.dataFreshness.summary));
+  assert.equal(sanitized.quarantinedCitations.length, 2);
+  assert.equal(sanitized.coverageGaps.length, 1);
 });

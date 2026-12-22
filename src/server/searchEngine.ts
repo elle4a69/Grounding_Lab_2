@@ -21,7 +21,11 @@ import {
   normalizeAustralianJurisdiction,
 } from '../lib/courtHierarchy.ts';
 import { createAuslawClient, resolveAuslawConfig } from './auslawAdapter.ts';
-import { enrichAndQuarantineWithAuslaw, parseStatutoryAuthorityTarget } from './citatorEnricher.ts';
+import {
+  enrichAndQuarantineWithAuslaw,
+  parseStatutoryAuthorityTarget,
+  sanitizeQuarantinedAuthoritiesFromPayload,
+} from './citatorEnricher.ts';
 import type {
   AnalysisModelId,
   AustralianJurisdictionCode,
@@ -1617,7 +1621,16 @@ export async function executeGroundedSearch(
       : '';
     const fanoutPlanRequest = {
       model: effectiveModel,
-      contents: `Decompose this search objective into exactly 3 distinct, non-redundant search prompts for parallel execution:
+      contents:
+        config.toolName === 'discover_legal_terms'
+          ? `Decompose this Australian legal research objective into exactly 4 distinct, non-redundant search prompts for parallel execution:
+1) primary_causes_and_elements: primary statutory, common-law, and equitable causes of action, legal elements, and required factual predicates
+2) foundational_and_appellate_authorities: High Court of Australia and binding intermediate appellate authorities, plus foundational persuasive authorities
+3) secondary_statutes_remedies_and_overlays: secondary statutory overlays, accessorial/involved liability, ancillary variation/voiding orders, pre-judgment court interest, and tax/GST treatment of damages
+4) defences_apportionment_and_limitations: equitable bars, common-law and statutory defences, proportionate liability/apportionment, and limitation periods/accrual rules
+
+Objective: ${resolvedPrompt}${strictFanoutInstruction}`
+          : `Decompose this search objective into exactly 3 distinct, non-redundant search prompts for parallel execution:
 1) primary: direct factual investigation
 2) authoritative_docs: official specs, primary reports, benchmarks, or regulatory documents
 3) adversarial_check: counter-arguments, limitations, edge cases, or recent updates/corrections
@@ -1676,9 +1689,10 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
     });
 
     let legs: Array<{ legName: string; prompt: string }> = [];
+    const maxLegs = config.toolName === 'discover_legal_terms' ? 4 : 3;
     try {
       const parsed = JSON.parse((planResp.text ?? '{}').trim());
-      legs = Array.isArray(parsed.legs) ? parsed.legs.slice(0, 3) : [];
+      legs = Array.isArray(parsed.legs) ? parsed.legs.slice(0, maxLegs) : [];
     } catch {
       legs = [];
     }
@@ -3418,8 +3432,14 @@ export function buildCleanAuslawSearchQuery(
   factSummary?: string,
   claimType?: LegalClaimType
 ): string {
+  const stripRoleLegendAndTags = (input: string): string =>
+    String(input || '')
+      .replace(/Party\s*&\s*Officer\s+Role\s+Legend\s*:[\s\S]*?(?=\n\s*\n|$)/gi, ' ')
+      .replace(/\[(?:APPLICANT|RESPONDENT|OFFICER_\d+|PARTY_\d+|WITNESS_\d+|REG_ID)\]/gi, ' ')
+      .replace(/\b(?:EVT|CTR|GAP)-\d+\b/gi, ' ');
+
   const stripBoilerplate = (input: string): string => {
-    let cleaned = String(input || '')
+    let cleaned = stripRoleLegendAndTags(input)
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/[*_`#>|[\]{}]/g, ' ')
       .replace(/^\s*[-*\d.)]+\s+/gm, ' ');
@@ -3430,10 +3450,14 @@ export function buildCleanAuslawSearchQuery(
   };
 
   const primary = stripBoilerplate(question);
-  const secondary = stripBoilerplate(factSummary || '');
+  const secondaryRaw = stripRoleLegendAndTags(factSummary || '');
+  const secondarySegments = secondaryRaw
+    .split(/\n+|(?<=[.!?])\s+/)
+    .map((seg) => stripBoilerplate(seg))
+    .filter((seg) => seg.length >= 4);
 
   // Preserve explicit statute/section and jurisdiction cues first
-  const combinedRaw = [question, factSummary].filter(Boolean).join(' ');
+  const combinedRaw = [stripRoleLegendAndTags(question), secondaryRaw].filter(Boolean).join(' ');
   const cueMatches: string[] = [];
   const statuteMatches =
     combinedRaw.match(
@@ -3463,7 +3487,18 @@ export function buildCleanAuslawSearchQuery(
       );
 
   const primaryTokens = tokenize(primary);
-  const secondaryTokens = tokenize(secondary);
+  const segmentTokenLists = secondarySegments.map((seg) => tokenize(seg)).filter((arr) => arr.length > 0);
+  const secondaryTokens: string[] = [];
+  if (segmentTokenLists.length > 0) {
+    const maxLen = Math.max(...segmentTokenLists.map((a) => a.length));
+    for (let i = 0; i < maxLen; i++) {
+      for (const arr of segmentTokenLists) {
+        if (i < arr.length) {
+          secondaryTokens.push(arr[i]);
+        }
+      }
+    }
+  }
 
   const selected: string[] = [];
   const seen = new Set<string>();
@@ -3574,8 +3609,8 @@ export function buildLegalDiscoveryPromptSections(params: {
 9. Australian Legal Accuracy Guardrails:
    (i) causationAndRemotenessTest must state causal nexus & remoteness/scope-of-liability only (never evidential onus shifts);
    (ii) attach standardOfProof: "briginshaw_s140_2" / Evidence Act s 140(2) ONLY to fraud, deceit, dishonesty, or serious misconduct;
-   (iii) contributory negligence does not apply to strict contractual obligations at Australian common law (Astley v Austrust), and federal statutory apportionment (carving out intentional/fraudulent contraventions) must be distinguished from State Civil Liability/Wrongs Acts;
-   (iv) limitationPeriodDetails must distinguish contract breach accrual from first accrual of actual non-contingent loss (Wardley principle — never "awareness of damage" unless an express statutory discoverability or fraud/concealment postponement rule applies) and bind limitation periods to remedial sections rather than bare prohibition sections;
+   (iii) contributory negligence does not apply to strict contractual obligations at Australian common law (where no concurrent tortious duty of care exists), and federal statutory apportionment (carving out intentional/fraudulent contraventions) must be distinguished from State/Territory Civil Liability/Wrongs Acts;
+   (iv) limitationPeriodDetails must distinguish contract breach accrual from first accrual of actual, non-contingent loss (never "awareness of damage" unless an express statutory discoverability or fraud/concealment postponement rule applies) and bind limitation periods to remedial sections rather than bare prohibition sections;
    (v) jurisdictionalDivergences must contrast governing Australian doctrine with materially divergent UK/US or interstate rules engaged by the claim family.
 10. ZERO FABRICATED CITATIONS: NEVER include any case or citation in leadingAuthorities[], precedentLineage[], or elements[].verifiedAuthorities[] unless verified in retrieved sources. If a queried case or statute is fictitious or unverified, exclude it from authority arrays and flag it explicitly in coverageGaps[] and commentary[].`,
   ];
@@ -3766,77 +3801,228 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
       return { discovery: emptyDiscovery, run: failRun };
     }
 
-    // If reachable, run up to 3 bounded parallel `:9025` pre-retrieval calls
-    // (getJadeLeadingCases for up to 2 detected statutory provisions when statutory/mixed + up to 2 concise doctrinal searchCases queries)
+    // If reachable, run bounded parallel fast-tier `:9025` pre-retrieval calls:
+    // - Up to 6 distinct statutory Acts/sections (4 explicit getLegislationSection + 2 getJadeLeadingCases)
+    // - Up to 4 explicit case leads via validateCitation(lead, true)
+    // - 2 fast-tier doctrinal searchCases calls (federate_austlii: false, includeJade: true)
     if (auslawClient && auslawReachable) {
-      const preRetrievalTasks: Array<Promise<Array<{ title: string; neutralCitation?: string; court?: string; jurisdiction?: string; url: string; source?: string }>>> = [];
+      type PreRetrievalLead = {
+        title: string;
+        neutralCitation?: string;
+        parallelCitations?: string[];
+        catchwords?: string;
+        court?: string;
+        jurisdiction?: string;
+        url: string;
+        source?: string;
+        excerpt?: string;
+      };
+      const preRetrievalTasks: Array<Promise<PreRetrievalLead[]>> = [];
 
-      if (claimType === 'statutory' || claimType === 'mixed') {
-        const combinedText = [question, factSummary].filter(Boolean).join(' ');
-        const provisionMatches =
-          combinedText.match(
-            /\b(?:(?:Australian\s+Consumer\s+Law|ACL|National\s+Credit\s+Code|NCC)|[A-Z][A-Za-z0-9'&-]+(?:\s+(?:of|and|the|for|in|on|to|[A-Z][A-Za-z0-9'&-]+)){0,6}\s+(?:Act|Code|Regulations?|Rules)\s+(?:1[5-9]|20)\d{2}(?:\s*\((?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?)\s*(?:,?\s*(?:Schedule|Sch)\.?\s*\d+[A-Za-z]?)?\s*(?:,?\s*(?:ss?|sections?|regs?|regulations?|cls?|clauses?)\.?\s*\d+(?:-[A-Za-z0-9]+)?[A-Za-z0-9()]*)?/gi
-          ) || [];
-        const seenProvisions = new Set<string>();
-        for (const rawProv of provisionMatches) {
-          if (preRetrievalTasks.length >= 2) break;
-          const parsed = parseStatutoryAuthorityTarget(rawProv, undefined, jurisdictionCode);
-          if (!parsed) continue;
-          const provKey = `${parsed.act.toLowerCase()}|${parsed.section || ''}|${parsed.jurisdiction}`;
-          if (seenProvisions.has(provKey)) continue;
-          seenProvisions.add(provKey);
+      const rawEvidence = params.jurisdictionProfile?.evidence;
+      const evidenceText =
+        typeof rawEvidence === 'string'
+          ? rawEvidence
+          : Array.isArray(rawEvidence) || (rawEvidence && typeof rawEvidence === 'object')
+            ? collectStringsFromUnknown(rawEvidence).join(' ')
+            : '';
+      const combinedStatutoryText = [question, factSummary, evidenceText].filter(Boolean).join(' ');
 
-          preRetrievalTasks.push(
-            auslawClient
-              .getJadeLeadingCases({
-                legislation: parsed.act,
-                ...(parsed.section ? { section: parsed.section } : {}),
-                jurisdiction: parsed.jurisdiction,
-                limit: 6,
-              })
-              .then((res) => {
-                if (!res.ok || !res.data) return [];
-                const rawArr =
-                  (Array.isArray(res.data.results) ? res.data.results : null) ||
-                  (Array.isArray(res.data.cases) ? res.data.cases : null) ||
-                  (Array.isArray(res.data.leading_cases) ? res.data.leading_cases : []);
-                return rawArr
-                  .map((item) => {
-                    const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
-                    const articleId = rec.article_id ?? rec.jade_article_id;
-                    const url =
-                      (typeof rec.url === 'string' && rec.url) ||
-                      (typeof rec.canonical_url === 'string' && rec.canonical_url) ||
-                      (articleId ? `https://jade.io/article/${String(articleId)}` : '');
-                    const title =
-                      (typeof rec.title === 'string' && rec.title) ||
-                      (typeof rec.case_name === 'string' && rec.case_name) ||
-                      (typeof rec.caseName === 'string' && rec.caseName) ||
-                      '';
-                    if (!url || !title) return null;
-                    return {
-                      title,
-                      neutralCitation:
-                        typeof rec.neutralCitation === 'string'
-                          ? rec.neutralCitation
-                          : typeof rec.neutral_citation === 'string'
-                            ? rec.neutral_citation
-                            : typeof rec.citation === 'string'
-                              ? rec.citation
-                              : undefined,
-                      court: typeof rec.court === 'string' ? rec.court : undefined,
-                      jurisdiction: typeof rec.jurisdiction === 'string' ? rec.jurisdiction : parsed.jurisdiction,
-                      url,
-                      source: 'jade.io',
-                    };
-                  })
-                  .filter((v): v is NonNullable<typeof v> => v !== null);
-              })
-              .catch(() => [])
-          );
-        }
+      const provisionMatches =
+        combinedStatutoryText.match(
+          /\b(?:(?:Australian\s+Consumer\s+Law|ACL|National\s+Credit\s+Code|NCC)|[A-Z][A-Za-z0-9'&-]+(?:\s+(?:of|and|the|for|in|on|to|[A-Z][A-Za-z0-9'&-]+)){0,6}\s+(?:Act|Code|Regulations?|Rules)\s+(?:1[5-9]|20)\d{2}(?:\s*\((?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?)\s*(?:,?\s*(?:Schedule|Sch)\.?\s*\d+[A-Za-z]?)?\s*(?:,?\s*(?:ss?|sections?|regs?|regulations?|cls?|clauses?)\.?\s*\d+(?:-[A-Za-z0-9]+)?[A-Za-z0-9()]*)?/gi
+        ) || [];
+
+      const seenProvisions = new Set<string>();
+      const statutoryTargets: Array<{ act: string; schedule?: string; section?: string; jurisdiction: string }> = [];
+      for (const rawProv of provisionMatches) {
+        if (statutoryTargets.length >= 6) break;
+        const parsed = parseStatutoryAuthorityTarget(rawProv, undefined, jurisdictionCode);
+        if (!parsed) continue;
+        const effectiveJur = applicableJurisdictions.includes(
+          parsed.jurisdiction as AustralianJurisdictionCode
+        )
+          ? parsed.jurisdiction
+          : jurisdictionCode;
+        const provKey = `${parsed.act.toLowerCase()}|${(parsed.schedule || '').toLowerCase()}|${parsed.section || ''}|${effectiveJur}`;
+        if (seenProvisions.has(provKey)) continue;
+        seenProvisions.add(provKey);
+        statutoryTargets.push({ ...parsed, jurisdiction: effectiveJur });
       }
 
+      // Pre-fetch up to 4 explicit statutory sections via getLegislationSection
+      let sectionFetchCount = 0;
+      for (const st of statutoryTargets) {
+        if (sectionFetchCount >= 4) break;
+        if (!st.section) continue;
+        sectionFetchCount += 1;
+        preRetrievalTasks.push(
+          auslawClient
+            .getLegislationSection({
+              act: st.act,
+              section: st.section,
+              ...(st.schedule ? { schedule: st.schedule } : {}),
+              jurisdiction: st.jurisdiction,
+              ...(asAtDate ? { as_at: asAtDate } : {}),
+            })
+            .then((secRes) => {
+              if (!secRes.ok || !secRes.data || secRes.data.found === false) return [];
+              const d = secRes.data;
+              const rawText = typeof d.text === 'string' ? d.text : typeof d.excerpt === 'string' ? d.excerpt : '';
+              const url =
+                (typeof d.source_url === 'string' && d.source_url) ||
+                (typeof d.document_url === 'string' && d.document_url) ||
+                (typeof d.canonical_url === 'string' && d.canonical_url) ||
+                (typeof d.url === 'string' && d.url) ||
+                '';
+              if (!rawText || !url) return [];
+              return [
+                {
+                  title: `${st.act}${st.schedule ? ` ${st.schedule}` : ''} s ${st.section}`,
+                  jurisdiction: st.jurisdiction,
+                  url,
+                  source: 'legislation',
+                  excerpt: rawText.replace(/\s+/g, ' ').trim().slice(0, 220),
+                },
+              ];
+            })
+            .catch(() => [])
+        );
+      }
+
+      // Pre-fetch getJadeLeadingCases on up to 2 distinct Acts (preserving parallel_citations & catchwords)
+      const seenLeadingActs = new Set<string>();
+      for (const st of statutoryTargets) {
+        if (seenLeadingActs.size >= 2) break;
+        const actKey = `${st.act.toLowerCase()}|${st.jurisdiction}`;
+        if (seenLeadingActs.has(actKey)) continue;
+        seenLeadingActs.add(actKey);
+        preRetrievalTasks.push(
+          auslawClient
+            .getJadeLeadingCases({
+              legislation: st.act,
+              ...(st.section ? { section: st.section } : {}),
+              jurisdiction: st.jurisdiction,
+              limit: 6,
+            })
+            .then((res) => {
+              if (!res.ok || !res.data) return [];
+              const rawArr =
+                (Array.isArray(res.data.results) ? res.data.results : null) ||
+                (Array.isArray(res.data.cases) ? res.data.cases : null) ||
+                (Array.isArray(res.data.leading_cases) ? res.data.leading_cases : []);
+              return rawArr
+                .map((item): PreRetrievalLead | null => {
+                  const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+                  const articleId = rec.article_id ?? rec.jade_article_id;
+                  const url =
+                    (typeof rec.url === 'string' && rec.url) ||
+                    (typeof rec.canonical_url === 'string' && rec.canonical_url) ||
+                    (articleId ? `https://jade.io/article/${String(articleId)}` : '');
+                  const title =
+                    (typeof rec.title === 'string' && rec.title) ||
+                    (typeof rec.case_name === 'string' && rec.case_name) ||
+                    (typeof rec.caseName === 'string' && rec.caseName) ||
+                    '';
+                  if (!url || !title) return null;
+                  const parallelCitations = Array.isArray(rec.parallel_citations)
+                    ? rec.parallel_citations.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+                    : [];
+                  const reportedCitation =
+                    typeof rec.reported_citation === 'string'
+                      ? rec.reported_citation
+                      : typeof rec.reportedCitation === 'string'
+                        ? rec.reportedCitation
+                        : undefined;
+                  if (reportedCitation && !parallelCitations.includes(reportedCitation)) {
+                    parallelCitations.push(reportedCitation);
+                  }
+                  const catchwords =
+                    typeof rec.catchwords === 'string'
+                      ? rec.catchwords.trim()
+                      : Array.isArray(rec.catchwords)
+                        ? rec.catchwords
+                            .filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+                            .join('; ')
+                        : undefined;
+                  return {
+                    title,
+                    neutralCitation:
+                      typeof rec.neutralCitation === 'string'
+                        ? rec.neutralCitation
+                        : typeof rec.neutral_citation === 'string'
+                          ? rec.neutral_citation
+                          : typeof rec.citation === 'string'
+                            ? rec.citation
+                            : undefined,
+                    ...(parallelCitations.length > 0 ? { parallelCitations } : {}),
+                    ...(catchwords ? { catchwords } : {}),
+                    court: typeof rec.court === 'string' ? rec.court : undefined,
+                    jurisdiction: typeof rec.jurisdiction === 'string' ? rec.jurisdiction : st.jurisdiction,
+                    url,
+                    source: 'jade.io',
+                  };
+                })
+                .filter((v): v is PreRetrievalLead => v !== null);
+            })
+            .catch(() => [])
+        );
+      }
+
+      // Resolve up to 4 explicit case leads (Party A v Party B) from evidence / factSummary via validateCitation(lead, true)
+      const caseLeadText = [evidenceText, factSummary].filter(Boolean).join(' ');
+      const caseLeadMatches =
+        caseLeadText.match(
+          /\b[A-Z][A-Za-z0-9'&.-]+(?:\s+(?:Pty|Ltd|Limited|Inc|Corp|Holdings|Group|of|the|and|for|[A-Z][A-Za-z0-9'&.-]+)){0,4}\s+v\.?\s+[A-Z][A-Za-z0-9'&.-]+(?:\s+(?:Pty|Ltd|Limited|Inc|Corp|Holdings|Group|of|the|and|for|[A-Z][A-Za-z0-9'&.-]+)){0,4}(?:\s+(?:\[\d{4}\]\s+[A-Za-z]{2,10}\s+\d{1,5}|\(\d{4}\)\s+\d{1,4}\s+[A-Za-z]{2,8}\s+\d{1,5}))?/g
+        ) || [];
+      const seenCaseLeads = new Set<string>();
+      for (const rawLead of caseLeadMatches) {
+        if (seenCaseLeads.size >= 4) break;
+        const cleanLead = rawLead.replace(/\s+/g, ' ').trim();
+        const leadKey = cleanLead.toLowerCase();
+        if (cleanLead.length < 7 || seenCaseLeads.has(leadKey)) continue;
+        seenCaseLeads.add(leadKey);
+        preRetrievalTasks.push(
+          auslawClient
+            .validateCitation(cleanLead, true)
+            .then((valRes) => {
+              const d = valRes.data;
+              if (!valRes.ok || !d) return [];
+              const okFlag =
+                d.valid === true || d.verified === true || d.exists === true || d.ok === true;
+              const url =
+                (typeof d.canonical_url === 'string' && d.canonical_url) ||
+                (typeof d.public_mnc_url === 'string' && d.public_mnc_url) ||
+                (typeof d.url === 'string' && d.url) ||
+                (d.jade_article_id || d.article_id
+                  ? `https://jade.io/article/${String(d.jade_article_id ?? d.article_id)}`
+                  : '');
+              if (!okFlag || !url) return [];
+              const title =
+                (typeof d.case_name === 'string' && d.case_name) ||
+                (typeof d.caseName === 'string' && d.caseName) ||
+                cleanLead;
+              return [
+                {
+                  title,
+                  neutralCitation:
+                    typeof d.normalized === 'string'
+                      ? d.normalized
+                      : typeof d.citation === 'string'
+                        ? d.citation
+                        : undefined,
+                  court: typeof d.court === 'string' ? d.court : undefined,
+                  jurisdiction: jurisdictionCode,
+                  url,
+                  source: 'jade.io',
+                },
+              ];
+            })
+            .catch(() => [])
+        );
+      }
+
+      // Run 2 fast-tier doctrinal searchCases calls (federate_austlii: false, includeJade: true)
       const primarySearchQuery = buildCleanAuslawSearchQuery(question, factSummary, claimType);
       const secondarySearchQuery = factSummary
         ? buildCleanAuslawSearchQuery(factSummary, undefined, claimType)
@@ -3849,8 +4035,7 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
         searchQueries.push(secondarySearchQuery);
       }
 
-      for (const q of searchQueries.slice(0, Math.max(1, 3 - preRetrievalTasks.length))) {
-        if (preRetrievalTasks.length >= 3) break;
+      for (const q of searchQueries.slice(0, 2)) {
         preRetrievalTasks.push(
           auslawClient
             .searchCases({
@@ -3859,7 +4044,7 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
               limit: 8,
               sortBy: 'relevance',
               includeJade: true,
-              federate_austlii: true,
+              federate_austlii: false,
             })
             .then((searchRes) => {
               if (!searchRes.ok || !searchRes.data || !Array.isArray(searchRes.data.results)) {
@@ -3895,20 +4080,26 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
           } catch {
             domain = item.source || 'jade.io';
           }
+          const parallelSuffix =
+            item.parallelCitations && item.parallelCitations.length > 0
+              ? ` [${item.parallelCitations.join('; ')}]`
+              : '';
           auslawRetrievedSources.push({
             index: sourceIdx++,
-            title: `${item.title}${item.neutralCitation ? ` ${item.neutralCitation}` : ''}`.trim(),
+            title: `${item.title}${item.neutralCitation ? ` ${item.neutralCitation}` : ''}${parallelSuffix}`.trim(),
             uri: item.url,
             domain,
             filterStatus: 'allowed',
             supportCount: 1,
           });
+          const catchwordsSuffix = item.catchwords ? ` | catchwords: ${item.catchwords}` : '';
+          const excerptSuffix = item.excerpt ? ` | excerpt: ${item.excerpt}` : '';
           lines.push(
-            `- ${item.title} ${item.neutralCitation || ''} (${item.court || item.jurisdiction || 'AU'}) — ${item.url}`.trim()
+            `- ${item.title} ${item.neutralCitation || ''}${parallelSuffix} (${item.court || item.jurisdiction || 'AU'}) — ${item.url}${catchwordsSuffix}${excerptSuffix}`.trim()
           );
-          if (auslawRetrievedSources.length >= 15) break;
+          if (auslawRetrievedSources.length >= 24) break;
         }
-        if (auslawRetrievedSources.length >= 15) break;
+        if (auslawRetrievedSources.length >= 24) break;
       }
       if (lines.length > 0) {
         auslawEvidenceNote = `Supplementary local AusLaw :9025 citator leads (you MUST still execute googleSearch queries on the allowed official domains to ground and verify doctrinal claims):\n${lines.join('\n')}`;
@@ -4095,38 +4286,40 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
   // Attach resolvedCitations inside discovery (structuredData) as well as top-level envelope
   verifiedDiscovery.resolvedCitations = run.resolvedCitations || [];
 
+  // Deterministic post-quarantine prose & resolvedCitations sanitizer
+  const sanitizedDiscovery = sanitizeQuarantinedAuthoritiesFromPayload(
+    verifiedDiscovery,
+    run.epistemic
+  );
+  if (sanitizedDiscovery.resolvedCitations) {
+    run.resolvedCitations = sanitizedDiscovery.resolvedCitations;
+    run.llmEnvelope.resolvedCitations = sanitizedDiscovery.resolvedCitations;
+  }
+
   // Recalibrate epistemic confidence after quarantine
-  if ((verifiedDiscovery.quarantinedCitations || []).length > 0 && run.epistemic) {
+  if ((sanitizedDiscovery.quarantinedCitations || []).length > 0 && run.epistemic) {
     if (run.epistemic.confidence === 'high') {
       run.epistemic.confidence = 'medium';
     }
-    let rationale = run.epistemic.confidenceRationale || '';
-    for (const q of verifiedDiscovery.quarantinedCitations) {
-      for (const token of [q.caseName, q.citation]) {
-        const cleanTok = (token || '').trim();
-        if (cleanTok && cleanTok.length >= 4) {
-          const escaped = cleanTok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          rationale = rationale.replace(new RegExp(escaped, 'gi'), '[quarantined citation]');
-        }
-      }
-    }
-    run.epistemic.confidenceRationale = rationale.replace(/\s+/g, ' ').trim();
     if (run.llmEnvelope?.epistemic) {
       run.llmEnvelope.epistemic.confidence = run.epistemic.confidence;
       run.llmEnvelope.epistemic.confidenceRationale = run.epistemic.confidenceRationale;
+      if (run.llmEnvelope.epistemic.dataFreshness && run.epistemic.dataFreshness) {
+        run.llmEnvelope.epistemic.dataFreshness.summary = run.epistemic.dataFreshness.summary;
+      }
     }
   }
 
   // Sync quarantined/enriched payload back onto run.structuredOutput & llmEnvelope.structuredData
-  run.structuredOutput = verifiedDiscovery;
-  run.llmEnvelope.structuredData = verifiedDiscovery;
-  if (verifiedDiscovery.coverageGaps.length > 0) {
+  run.structuredOutput = sanitizedDiscovery;
+  run.llmEnvelope.structuredData = sanitizedDiscovery;
+  if (sanitizedDiscovery.coverageGaps.length > 0) {
     run.epistemic.coverageGaps = normalizeStringArray([
       ...(run.epistemic.coverageGaps || []),
-      ...verifiedDiscovery.coverageGaps,
+      ...sanitizedDiscovery.coverageGaps,
     ]);
     run.llmEnvelope.epistemic.coverageGaps = run.epistemic.coverageGaps;
   }
 
-  return { discovery: verifiedDiscovery, run };
+  return { discovery: sanitizedDiscovery, run };
 }

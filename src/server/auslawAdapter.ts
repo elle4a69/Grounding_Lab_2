@@ -70,7 +70,7 @@ export interface AuslawJadeCaseResponse {
   parallel_citations?: string[];
   aglc4_citation?: string;
   jurisdiction?: string;
-  court?: string;
+  court?: string | { code?: string; name?: string; level?: string };
   coram?: string | string[];
   decision_date?: string;
   catchwords?: string | string[];
