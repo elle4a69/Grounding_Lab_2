@@ -2395,7 +2395,7 @@ const LEGAL_DISCOVERY_DEFAULT_BLOCKED_DOMAINS = [
   'wikipedia.org',
 ];
 
-const LEGAL_ELEMENT_SCHEMA: Record<string, unknown> = {
+export const LEGAL_ELEMENT_SCHEMA: Record<string, unknown> = {
   type: 'object',
   properties: {
     elementKey: {
@@ -2412,7 +2412,7 @@ const LEGAL_ELEMENT_SCHEMA: Record<string, unknown> = {
       type: 'string',
       enum: ['balance_of_probabilities', 'briginshaw_s140_2'],
       description:
-        'Use "briginshaw_s140_2" for fraud, deceit, Barnes v Addy knowing assistance, dishonesty, or serious misconduct allegations.',
+        'Use "briginshaw_s140_2" for fraud, deceit, dishonesty, or serious misconduct allegations engaging s 140(2) of the uniform Evidence Acts or Briginshaw.',
     },
     requiredFactualPredicate: {
       type: 'string',
@@ -2431,8 +2431,19 @@ const LEGAL_ELEMENT_SCHEMA: Record<string, unknown> = {
         required: ['caseName', 'citation'],
       },
     },
-    causationAndRemotenessTest: { type: 'string' },
+    causationAndRemotenessTest: {
+      type: 'string',
+      description: 'Applicable Australian causation, scope of liability, and remoteness test for this element or claim.',
+    },
     concurrentOrAlternativeTo: { type: 'array', items: { type: 'string' } },
+    candidateElementId: {
+      type: 'string',
+      description: 'Optional upstream candidate element identifier for tracking without silent drops.',
+    },
+    candidateDisposition: {
+      type: 'string',
+      description: 'Optional disposition of an upstream candidate element (e.g. retained, merged, rejected).',
+    },
   },
   required: [
     'elementKey',
@@ -2442,6 +2453,7 @@ const LEGAL_ELEMENT_SCHEMA: Record<string, unknown> = {
     'standardOfProof',
     'requiredFactualPredicate',
     'verifiedAuthorities',
+    'causationAndRemotenessTest',
   ],
 };
 
@@ -2618,7 +2630,8 @@ const LEGAL_DISCOVERY_RESPONSE_SCHEMA: Record<string, unknown> = {
           'practicalImpact',
         ],
       },
-      description: 'Explicit divergences between Australian law and UK/overseas or interstate law (e.g. Farah Constructions, Breen v Williams, Giumelli, Muschinski v Dodds, Sullivan v Moody, Garcia v NAB).',
+      description:
+        'Explicit divergences between Australian law and UK/overseas law or between Australian Commonwealth, State, and Territory jurisdictions where raised by the matter facts.',
     },
     equitableBarsAndDefences: {
       type: 'array',
@@ -2771,7 +2784,7 @@ export function detectLegalClaimType(
   return 'mixed';
 }
 
-function normalizeElementList(raw: unknown, prefix: string): LegalElementSpec[] {
+export function normalizeElementList(raw: unknown, prefix: string): LegalElementSpec[] {
   if (!Array.isArray(raw)) return [];
   const out: LegalElementSpec[] = [];
   raw.forEach((item, idx) => {
@@ -2828,6 +2841,12 @@ function normalizeElementList(raw: unknown, prefix: string): LegalElementSpec[] 
         : {}),
       ...(Array.isArray(rec.concurrentOrAlternativeTo) && rec.concurrentOrAlternativeTo.length > 0
         ? { concurrentOrAlternativeTo: normalizeStringArray(rec.concurrentOrAlternativeTo) }
+        : {}),
+      ...(typeof rec.candidateElementId === 'string' && rec.candidateElementId.trim()
+        ? { candidateElementId: rec.candidateElementId.trim() }
+        : {}),
+      ...(typeof rec.candidateDisposition === 'string' && rec.candidateDisposition.trim()
+        ? { candidateDisposition: rec.candidateDisposition.trim() }
         : {}),
     });
   });
@@ -3277,6 +3296,157 @@ export interface LegalDiscoveryParams {
   thinkingLevel?: SearchRunConfig['thinkingLevel'];
 }
 
+const AUSLAW_SEARCH_BOILERPLATE_PATTERNS: RegExp[] = [
+  /\b(?:conduct|perform|run|execute)\s+(?:australian\s+)?legal\s+discovery(?:\s+(?:for|on|into|regarding|about))?\b/gi,
+  /\b(?:extract|identify|list|provide|return|output|generate|include|ensure|flag|map)\s+(?:strictly\s+grounded\s+)?(?:all\s+)?(?:causes?\s+of\s+action|equitable\s+interests?|legal\s+elements?|precedent\s+lineage|jurisdictional\s+divergences?|equitable\s+bars|limitation\s+periods?|verified\s+authorities|coverage\s+gaps?|json|schema|elm-\d+|elm-###|evt-\d+|evt-###)\b/gi,
+  /\b(?:research\s+question|fact\s+summary|target\s+jurisdiction|claim\s+type|as\s+at\s+date|instructions?|requirements?|output\s+format)\s*:/gi,
+  /\b(?:please\s+(?:analyse|analyze|research|identify|find|explain|summarise|summarize)|under\s+australian\s+law|in\s+accordance\s+with\s+australian\s+law|strictly\s+in\s+retrieved\s+sources)\b/gi,
+  /\b(?:stage\s*[123][a-d]?|causesOfAction|equitableInterests|verifiedAuthorities|precedentLineage|jurisdictionalDivergences|equitableBarsAndDefences|remediesAndPriorities|statutoryOverlays|limitationPeriods|coverageGaps|standardOfProof|briginshaw_s140_2|causationAndRemotenessTest|concurrentOrAlternativeTo)\b/g,
+];
+
+const AUSLAW_SEARCH_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'onto', 'upon',
+  'about', 'above', 'below', 'under', 'over', 'between', 'among', 'through',
+  'where', 'when', 'which', 'what', 'whose', 'whom', 'whether', 'while',
+  'have', 'has', 'had', 'were', 'was', 'are', 'been', 'being', 'will', 'would',
+  'could', 'should', 'must', 'may', 'might', 'can', 'does', 'did', 'doing',
+  'such', 'only', 'also', 'both', 'each', 'every', 'other', 'another', 'some',
+  'any', 'all', 'not', 'but', 'than', 'then', 'there', 'their', 'they', 'them',
+  'here', 'these', 'those', 'very', 'more', 'most', 'less', 'well', 'use', 'using',
+]);
+
+/**
+ * Strips prompt-engineering boilerplate and extracts concise legal/factual keywords
+ * plus jurisdiction and statute cues for AusLaw :9025 `/api/cases/search`.
+ */
+export function buildCleanAuslawSearchQuery(
+  question: string,
+  factSummary?: string,
+  claimType?: LegalClaimType
+): string {
+  const stripBoilerplate = (input: string): string => {
+    let cleaned = String(input || '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/[*_`#>|[\]{}]/g, ' ')
+      .replace(/^\s*[-*\d.)]+\s+/gm, ' ');
+    for (const pattern of AUSLAW_SEARCH_BOILERPLATE_PATTERNS) {
+      cleaned = cleaned.replace(pattern, ' ');
+    }
+    return cleaned.replace(/\s+/g, ' ').trim();
+  };
+
+  const primary = stripBoilerplate(question);
+  const secondary = stripBoilerplate(factSummary || '');
+
+  // Preserve explicit statute/section and jurisdiction cues first
+  const combinedRaw = [question, factSummary].filter(Boolean).join(' ');
+  const cueMatches: string[] = [];
+  const statuteMatches =
+    combinedRaw.match(
+      /\b(?:[A-Z][A-Za-z0-9'&-]+(?:\s+(?:of|and|the|for|in|on|to|[A-Z][A-Za-z0-9'&-]+)){0,6}\s+(?:Act|Code|Regulations?|Rules)\s+(?:1[5-9]|20)\d{2}(?:\s*\((?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?|s{1,2}\s+\d+(?:-\d+)?[A-Za-z0-9()]*|Schedule\s+\d+[A-Za-z]?)\b/g
+    ) || [];
+  for (const m of statuteMatches.slice(0, 3)) {
+    const trimmed = m.trim();
+    if (trimmed) cueMatches.push(trimmed);
+  }
+
+  const jurMatches =
+    combinedRaw.match(/\b(?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT|Commonwealth)\b/g) || [];
+  for (const j of jurMatches.slice(0, 2)) {
+    cueMatches.push(j);
+  }
+
+  const tokenSource = primary.length >= 12 ? primary : `${primary} ${secondary}`.trim();
+  const rawTokens = tokenSource
+    .replace(/[,;:.!?()/"']/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+
+  const selected: string[] = [];
+  const seen = new Set<string>();
+  const addToken = (tok: string) => {
+    const key = tok.toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    selected.push(tok);
+  };
+
+  for (const tok of rawTokens) {
+    if (AUSLAW_SEARCH_STOPWORDS.has(tok.toLowerCase())) continue;
+    addToken(tok);
+    if (selected.length >= 14) break;
+  }
+
+  for (const cue of cueMatches) {
+    for (const part of cue.split(/\s+/)) {
+      if (AUSLAW_SEARCH_STOPWORDS.has(part.toLowerCase())) continue;
+      addToken(part);
+    }
+  }
+
+  if (selected.length === 0 && claimType && claimType !== 'auto') {
+    addToken(claimType.replace(/_/g, ' '));
+  }
+
+  const result = selected.join(' ').trim();
+  if (result) {
+    return result.slice(0, 180).trim();
+  }
+  return String(question || factSummary || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+}
+
+export function buildLegalDiscoveryPromptSections(params: {
+  question: string;
+  claimType: LegalClaimType;
+  jurisdictionCode: AustralianJurisdictionCode;
+  jurisdictionDisplay: string;
+  asAtDate?: string;
+  factSummary?: string;
+  auslawEvidenceNote?: string;
+}): string[] {
+  const {
+    question,
+    claimType,
+    jurisdictionCode,
+    jurisdictionDisplay,
+    asAtDate,
+    factSummary,
+    auslawEvidenceNote,
+  } = params;
+
+  const claimTypePillarGuidance: Record<string, string> = {
+    statutory:
+      'Focus on statutory causes of action (causesOfAction[] with category: "statutory"), statutoryLineage[], legislation[], statutoryOverlays[], and exact Act, Schedule, and section pinpoints across the applicable Commonwealth, State, or Territory legislation.',
+    common_law:
+      'Focus on common-law causes of action (causesOfAction[] with category: "common_law" | "contract" | "tort" | "restitution"), precedentLineage[] from foundational reception through High Court and appellate authority, jurisdictionalDivergences[], and statutoryOverlays[] modifying common-law rules.',
+    equity:
+      'Focus on equitableInterests[] (personal/proprietary/hybrid), precedentLineage[] in exclusive/concurrent equitable jurisdiction, equitableBarsAndDefences[], remediesAndPriorities[] (including election between personal and proprietary relief), and briginshaw_s140_2 where dishonesty/fraud is alleged.',
+    mixed:
+      'Cover both statutory causes of action (category: "statutory") and concurrent/alternative common-law or equitable claims (contract, tort, restitution, equitableInterests[]), mapping concurrentOrAlternativeTo[] and statutory/equitable/common-law interplay where raised by the facts.',
+  };
+  const activeClaimGuidance = claimTypePillarGuidance[claimType] || claimTypePillarGuidance.mixed;
+
+  return [
+    `Conduct Australian legal discovery (claimType=${claimType}, jurisdiction=${jurisdictionCode.toUpperCase()} / ${jurisdictionDisplay}${asAtDate ? `, point-in-time asAtDate=${asAtDate}` : ''}) for the following legal research question.`,
+    `Research Question: ${question}`,
+    `Target Jurisdiction: ${jurisdictionDisplay} (canonical code: ${jurisdictionCode})`,
+    `Claim-Type Pillar Focus (${claimType}): ${activeClaimGuidance}`,
+    ...(factSummary ? [`Fact Summary / Pre-Verified Chronology Context:\n${factSummary}`] : []),
+    ...(auslawEvidenceNote ? [auslawEvidenceNote] : []),
+    `Extract strictly grounded Australian legal doctrine covering only the claims, doctrines, and statutes raised by the facts across all 9 Australian jurisdictions (cth, nsw, vic, qld, wa, sa, tas, act, nt) and all relevant practice areas:
+1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (elementKey, label, legalTest, burdenOfProof, standardOfProof using "briginshaw_s140_2" for fraud/deceit/dishonesty/serious misconduct, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]).
+2. Equitable Interests & Doctrines (equitableInterests[]): where raised by the facts, personal/proprietary/hybrid interests, ELM-### elements, thresholdRequirements[], and priorityAndNoticeRules.
+3. Precedent Lineage (precedentLineage[]): foundational authorities through High Court of Australia reception, binding intermediate appellate authority, and statutory modification relevant to the matter.
+4. Jurisdictional Divergences (jurisdictionalDivergences[]): where raised by the facts, explicitly flag where Australian law diverges from UK/overseas law or where Australian Commonwealth, State, and Territory jurisdictions diverge. NEVER present rejected overseas doctrine as binding Australian law.
+5. Equitable Bars & Defences (equitableBarsAndDefences[]): applicable equitable bars, common-law defences, and statutory defences raised by the facts (e.g. laches, acquiescence, unclean hands, change of position, bona fide purchaser for value without notice, hardship, contributory negligence, proportionate liability, illegality, limitation bars, or contractual/statutory exclusions).
+6. Remedies & Priorities (remediesAndPriorities[]): personal vs proprietary remedies, election requirements, double-recovery bars, and statutory/register priorities where relevant.
+7. Statutory Overlays (statutoryOverlays[]) & Legislation (legislation[], statutoryLineage[]): applicable Commonwealth, State, or Territory statutes modifying or interacting with claims raised by the facts. Pure common-law/equity claims do NOT require statutoryLineage[].
+8. Limitation Periods (limitationPeriods[] + limitationPeriodDetails[]): jurisdiction-specific statutory limitation periods, equitable laches / statutory-analogy rules, accrual triggers, and fraud/concealment postponement.
+9. ZERO FABRICATED CITATIONS: NEVER include any case or citation in leadingAuthorities[], precedentLineage[], or elements[].verifiedAuthorities[] unless verified in retrieved sources. If a queried case or statute is fictitious or unverified, exclude it from authority arrays and flag it explicitly in coverageGaps[] and commentary[].`,
+  ];
+}
+
 export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promise<{
   discovery: LegalDiscoveryPayload;
   run: SearchRunRecord;
@@ -3455,8 +3625,9 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
 
     // If reachable, run federated JADE + AustLII case search via verified POST /api/cases/search
     if (auslawClient && auslawReachable) {
+      const cleanAuslawQuery = buildCleanAuslawSearchQuery(question, factSummary, claimType);
       const searchRes = await auslawClient.searchCases({
-        query: question,
+        query: cleanAuslawQuery,
         jurisdiction: jurisdictionCode,
         limit: 10,
         sortBy: 'relevance',
@@ -3493,36 +3664,15 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
     }
   }
 
-  const claimTypePillarGuidance: Record<string, string> = {
-    statutory:
-      'Focus on statutory causes of action (causesOfAction[] with category: "statutory"), statutoryLineage[], legislation[], statutoryOverlays[], and exact Act + Schedule + section pinpoints (e.g. Competition and Consumer Act 2010 (Cth) Schedule 2, s 18, ss 236-237).',
-    common_law:
-      'Focus on common-law causes of action (causesOfAction[] with category: "common_law" | "contract" | "tort" | "restitution"), precedentLineage[] from foundational UK/Australian reception, jurisdictionalDivergences[], and statutoryOverlays[] modifying common-law rules.',
-    equity:
-      'Focus on equitableInterests[] (personal/proprietary/hybrid), precedentLineage[] in exclusive/concurrent equitable jurisdiction, equitableBarsAndDefences[], remediesAndPriorities[] (including election between equitable compensation and account of profits), and briginshaw_s140_2 where dishonesty/fraud is alleged.',
-    mixed:
-      'Cover both statutory causes of action (category: "statutory") and concurrent/alternative common-law or equitable claims (contract, tort, restitution, equitableInterests[]), mapping concurrentOrAlternativeTo[] and statutory/equitable interplay (proportionate liability, exclusion clauses vs ACL s 18).',
-  };
-  const activeClaimGuidance = claimTypePillarGuidance[claimType] || claimTypePillarGuidance.mixed;
-
-  const promptSections = [
-    `Conduct Australian legal discovery (claimType=${claimType}, jurisdiction=${jurisdictionCode.toUpperCase()} / ${jurisdictionDisplay}${asAtDate ? `, point-in-time asAtDate=${asAtDate}` : ''}) for the following legal research question.`,
-    `Research Question: ${question}`,
-    `Target Jurisdiction: ${jurisdictionDisplay} (canonical code: ${jurisdictionCode})`,
-    `Claim-Type Pillar Focus (${claimType}): ${activeClaimGuidance}`,
-    ...(factSummary ? [`Fact Summary / Pre-Verified Chronology Context:\n${factSummary}`] : []),
-    ...(auslawEvidenceNote ? [auslawEvidenceNote] : []),
-    `Extract strictly grounded Australian legal doctrine covering:
-1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (elementKey, label, legalTest, burdenOfProof, standardOfProof using "briginshaw_s140_2" for fraud/deceit/dishonesty/Barnes v Addy knowing assistance, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]).
-2. Equitable Interests & Doctrines (equitableInterests[]): personal/proprietary/hybrid interests, ELM-### elements, thresholdRequirements[], and priorityAndNoticeRules.
-3. Precedent Lineage (precedentLineage[]): foundational common-law/equity cases through High Court of Australia reception, binding intermediate appellate authority, and statutory modification.
-4. Jurisdictional Divergences (jurisdictionalDivergences[]): explicitly flag where Australian law diverges from UK/overseas or interstate law (e.g., Farah Constructions Pty Ltd v Say-Dee Pty Ltd [2007] HCA 22 on knowing assistance/interstate intermediate precedent; Breen v Williams (1996) 186 CLR 71 on proscriptive fiduciary duties; Giumelli v Giumelli [1999] HCA 10 on constructive trust as remedy of last resort; Muschinski v Dodds (1985) 160 CLR 583; Sullivan v Moody [2001] HCA 59 rejecting Caparo; Garcia v National Australia Bank Ltd [1998] HCA 48 vs Etridge). NEVER present rejected UK doctrine as binding Australian law.
-5. Equitable Bars & Defences (equitableBarsAndDefences[]): laches, acquiescence, unclean hands, change of position, BFPFVWN, hardship, contributory negligence, proportionate liability, illegality, exclusion/entire-agreement clauses vs ACL s 18.
-6. Remedies & Priorities (remediesAndPriorities[]): personal vs proprietary remedies, election requirements (e.g. equitable compensation vs account of profits), double-recovery bars, and Torrens/PPSA priorities.
-7. Statutory Overlays (statutoryOverlays[]) & Legislation (legislation[], statutoryLineage[]): statutes modifying non-statutory claims (Civil Liability Acts, Wrongs Acts, Real Property/Torrens Acts, PPSA, ACL, Evidence Act s 140(2)). Pure common-law/equity claims do NOT require statutoryLineage[].
-8. Limitation Periods (limitationPeriods[] + limitationPeriodDetails[]): jurisdiction-specific statutory limitation periods, equitable laches / statutory-analogy rules, accrual triggers, and fraud/concealment postponement.
-9. ZERO FABRICATED CITATIONS: NEVER include any case or citation in leadingAuthorities[], precedentLineage[], or elements[].verifiedAuthorities[] unless verified in retrieved sources. If a queried case or statute is fictitious or unverified, exclude it from authority arrays and flag it explicitly in coverageGaps[] and commentary[].`,
-  ];
+  const promptSections = buildLegalDiscoveryPromptSections({
+    question,
+    claimType,
+    jurisdictionCode,
+    jurisdictionDisplay,
+    asAtDate,
+    factSummary,
+    auslawEvidenceNote,
+  });
 
   const allowedDomains = Array.isArray(params.allowedDomains)
     ? params.allowedDomains.map(String).filter(Boolean)
@@ -3569,7 +3719,7 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
     strictCitations: true,
     rubricCriteria: [
       'Every cause of action and equitable interest must specify Australian ELM-### elements, burden of proof, standard of proof (including Briginshaw / Evidence Act s 140(2) for fraud/dishonesty), and verified authorities.',
-      'Flag explicit Australia-vs-UK and interstate divergences (e.g. Farah Constructions, Breen v Williams, Giumelli, Sullivan v Moody, Garcia v NAB) rather than presenting overseas law as binding.',
+      'Flag explicit Australia-vs-overseas and interstate/territory divergences relevant to the facts across the 9 Australian jurisdictions rather than presenting overseas law as binding.',
       'Never include fabricated or unverified citations in leadingAuthorities, precedentLineage, or element verifiedAuthorities.',
       'Do not rely on blocked or low-authority crowd-sourced websites.',
     ],

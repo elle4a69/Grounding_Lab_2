@@ -295,6 +295,8 @@ export interface LegalElementSpec {
   verifiedAuthorities: VerifiedAuthorityRef[];
   causationAndRemotenessTest?: string;
   concurrentOrAlternativeTo?: string[];
+  candidateElementId?: string;
+  candidateDisposition?: string;
 }
 
 export interface CauseOfActionSpec {

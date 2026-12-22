@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  LEGAL_ELEMENT_SCHEMA,
+  buildCleanAuslawSearchQuery,
+  buildLegalDiscoveryPromptSections,
+  normalizeElementList,
+} from './searchEngine.ts';
+import type { AustralianJurisdictionCode } from '../types/search.ts';
+
+test('buildCleanAuslawSearchQuery strips prompt boilerplate and extracts concise legal/factual + statute/jurisdiction cues', () => {
+  const rawPrompt = [
+    'Conduct Australian legal discovery for the following research question:',
+    'Research Question: Whether a director breached statutory duties under Corporations Act 2001 (Cth) s 180(1) and s 9-5 GST liability in NSW.',
+    'Extract strictly grounded causesOfAction[], ELM-### elements, standardOfProof briginshaw_s140_2, and return JSON.',
+  ].join('\n');
+
+  const cleaned = buildCleanAuslawSearchQuery(
+    rawPrompt,
+    'Insolvent trading and uncommercial transaction in NSW Supreme Court.',
+    'statutory'
+  );
+
+  assert.ok(!/conduct\s+australian\s+legal\s+discovery/i.test(cleaned));
+  assert.ok(!/causesOfAction|ELM-###|briginshaw_s140_2|return JSON/i.test(cleaned));
+  assert.match(cleaned, /Corporations Act 2001/i);
+  assert.match(cleaned, /180\(1\)|9-5/);
+  assert.match(cleaned, /Cth|NSW/i);
+  assert.ok(cleaned.length <= 180);
+});
+
+test('buildLegalDiscoveryPromptSections is neutral across all 9 Australian jurisdictions without hardcoded case/statute priming', () => {
+  const jurisdictions: AustralianJurisdictionCode[] = [
+    'cth',
+    'nsw',
+    'vic',
+    'qld',
+    'wa',
+    'sa',
+    'tas',
+    'act',
+    'nt',
+  ];
+
+  for (const jur of jurisdictions) {
+    const sections = buildLegalDiscoveryPromptSections({
+      question: 'Unfair dismissal and adverse action claim by an employee.',
+      claimType: 'mixed',
+      jurisdictionCode: jur,
+      jurisdictionDisplay: jur.toUpperCase(),
+    });
+    const combined = sections.join('\n');
+
+    assert.ok(combined.includes(jur.toUpperCase()));
+    assert.ok(!/Barnes v Addy/i.test(combined), `Unexpected Barnes v Addy priming for ${jur}`);
+    assert.ok(!/Farah Constructions/i.test(combined), `Unexpected Farah priming for ${jur}`);
+    assert.ok(!/Giumelli/i.test(combined), `Unexpected Giumelli priming for ${jur}`);
+    assert.ok(!/Breen v Williams/i.test(combined), `Unexpected Breen v Williams priming for ${jur}`);
+    assert.ok(!/ACL s 18/i.test(combined), `Unexpected ACL s 18 priming for ${jur}`);
+  }
+});
+
+test('LEGAL_ELEMENT_SCHEMA requires causationAndRemotenessTest and supports optional candidate tracking fields', () => {
+  const required = LEGAL_ELEMENT_SCHEMA.required as string[];
+  assert.ok(required.includes('causationAndRemotenessTest'));
+
+  const props = LEGAL_ELEMENT_SCHEMA.properties as Record<string, unknown>;
+  assert.ok('causationAndRemotenessTest' in props);
+  assert.ok('candidateElementId' in props);
+  assert.ok('candidateDisposition' in props);
+
+  const normalized = normalizeElementList(
+    [
+      {
+        elementKey: 'ELM-001',
+        label: 'Breach of duty of care',
+        legalTest: 'Reasonable foreseeability and Shirt calculus',
+        burdenOfProof: 'plaintiff',
+        standardOfProof: 'balance_of_probabilities',
+        requiredFactualPredicate: 'Failure to inspect scaffold',
+        verifiedAuthorities: [],
+        causationAndRemotenessTest: 'Factual causation (but-for) and scope of liability under Civil Liability Act',
+        candidateElementId: 'CAND-42',
+        candidateDisposition: 'retained',
+      },
+    ],
+    'ELM'
+  );
+
+  assert.equal(normalized.length, 1);
+  assert.equal(
+    normalized[0].causationAndRemotenessTest,
+    'Factual causation (but-for) and scope of liability under Civil Liability Act'
+  );
+  assert.equal(normalized[0].candidateElementId, 'CAND-42');
+  assert.equal(normalized[0].candidateDisposition, 'retained');
+});

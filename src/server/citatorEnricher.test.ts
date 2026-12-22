@@ -7,6 +7,7 @@ import {
   isJadeSearchResultsUrl,
   parseStatutoryAuthorityTarget,
   quarantineAndEnrichDiscoveryPayload,
+  selectSubstantiveParagraph,
   type CitatorCheckEvidence,
 } from './citatorEnricher.ts';
 import { AuslawApiClient } from './auslawAdapter.ts';
@@ -572,4 +573,278 @@ test('enrichAndQuarantineWithAuslaw verifies CCA/ACL via getLegislationSection a
   // statutoryOverlays verified asAtDate
   assert.equal(result.adapterStatus.sectionsVerifiedAsAt, 1);
   assert.equal(result.payload.statutoryOverlays[0].asAtVerified, true);
+});
+
+test('parseStatutoryAuthorityTarget supports hyphenated sections, National Credit Code/NCC, Corporations Act, and all 9 Australian jurisdictions', () => {
+  assert.deepEqual(
+    parseStatutoryAuthorityTarget('A New Tax System (Goods and Services Tax) Act 1999 (Cth) s 9-5'),
+    {
+      act: 'A New Tax System (Goods and Services Tax) Act 1999',
+      jurisdiction: 'cth',
+      section: '9-5',
+    }
+  );
+  assert.deepEqual(parseStatutoryAuthorityTarget('Income Tax Assessment Act 1997 (Cth) s 8-1'), {
+    act: 'Income Tax Assessment Act 1997',
+    jurisdiction: 'cth',
+    section: '8-1',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Taxation Administration Act 1953 (Cth) s 332-5'), {
+    act: 'Taxation Administration Act 1953',
+    jurisdiction: 'cth',
+    section: '332-5',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Corporations Act 2001 (Cth) s 180(1)'), {
+    act: 'Corporations Act 2001',
+    jurisdiction: 'cth',
+    section: '180(1)',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('National Credit Code s 76'), {
+    act: 'National Consumer Credit Protection Act 2009',
+    schedule: 'Schedule 1',
+    jurisdiction: 'cth',
+    section: '76',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('NCC s 17'), {
+    act: 'National Consumer Credit Protection Act 2009',
+    schedule: 'Schedule 1',
+    jurisdiction: 'cth',
+    section: '17',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Civil Liability Act 2002 (NSW) s 5B'), {
+    act: 'Civil Liability Act 2002',
+    jurisdiction: 'nsw',
+    section: '5B',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Wrongs Act 1958 (Vic) s 48'), {
+    act: 'Wrongs Act 1958',
+    jurisdiction: 'vic',
+    section: '48',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Property Law Act 1974 (Qld) s 59'), {
+    act: 'Property Law Act 1974',
+    jurisdiction: 'qld',
+    section: '59',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Transfer of Land Act 1893 (WA) s 68'), {
+    act: 'Transfer of Land Act 1893',
+    jurisdiction: 'wa',
+    section: '68',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Real Property Act 1886 (SA) s 69'), {
+    act: 'Real Property Act 1886',
+    jurisdiction: 'sa',
+    section: '69',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Land Titles Act 1980 (Tas) s 40'), {
+    act: 'Land Titles Act 1980',
+    jurisdiction: 'tas',
+    section: '40',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Civil Law (Wrongs) Act 2002 (ACT) s 43'), {
+    act: 'Civil Law (Wrongs) Act 2002',
+    jurisdiction: 'act',
+    section: '43',
+  });
+  assert.deepEqual(parseStatutoryAuthorityTarget('Law Reform (Miscellaneous Provisions) Act 1956 (NT) s 16'), {
+    act: 'Law Reform (Miscellaneous Provisions) Act 1956',
+    jurisdiction: 'nt',
+    section: '16',
+  });
+});
+
+test('doesCandidateMatchTargetAuthority enforces strict two-side v party matching and court/reporter/year alignment', () => {
+  // Rejects Briginshaw v Evans matching Briginshaw v Briginshaw (1938) 60 CLR 336
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1938) 60 CLR 336', caseName: 'Briginshaw v Evans' },
+      {
+        caseName: 'Briginshaw v Briginshaw',
+        reportedCitation: '(1938) 60 CLR 336',
+        court: 'HCA',
+        year: 1938,
+      }
+    ),
+    false
+  );
+
+  // Accepts exact two-side match
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1938) 60 CLR 336', caseName: 'Briginshaw v Briginshaw' },
+      {
+        caseName: 'Briginshaw v Briginshaw',
+        reportedCitation: '(1938) 60 CLR 336',
+        court: 'HCA',
+        year: 1938,
+      }
+    ),
+    true
+  );
+
+  // Rejects mismatched reported citation volume/page
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1938) 60 CLR 336', caseName: 'Briginshaw v Briginshaw' },
+      {
+        caseName: 'Briginshaw v Briginshaw',
+        reportedCitation: '(1938) 61 CLR 100',
+        court: 'HCA',
+        year: 1938,
+      }
+    ),
+    false
+  );
+
+  // Rejects mismatched court for CLR
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1938) 60 CLR 336', caseName: 'Briginshaw v Briginshaw' },
+      {
+        caseName: 'Briginshaw v Briginshaw',
+        court: 'NSWSC',
+        year: 1938,
+      }
+    ),
+    false
+  );
+});
+
+test('selectSubstantiveParagraph skips OCR/editorial/citator header lines', () => {
+  const paragraphs = [
+    { text: 'BarNet Jade' },
+    { text: 'HIGH COURT OF AUSTRALIA' },
+    { text: 'Catchwords: Evidence — Standard of proof — Civil proceedings.' },
+    { text: '(1938) 60 CLR 336' },
+    {
+      text: 'The truth is that, when the law requires the proof of any fact, the tribunal must feel an actual persuasion of its occurrence or existence before it can be found.',
+    },
+  ];
+  const selected = selectSubstantiveParagraph(paragraphs, ['persuasion']);
+  assert.ok(selected?.includes('actual persuasion of its occurrence'));
+});
+
+test('enrichAndQuarantineWithAuslaw rejects JADE case_name failing two-side v match and skips boilerplate paragraphs', async () => {
+  const fakeFetch: typeof fetch = async (input) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    const url = new URL(urlStr);
+
+    if (url.pathname === '/api/citations/validate') {
+      const cit = url.searchParams.get('citation') || '';
+      if (cit === '(1938) 60 CLR 336') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            jade_article_id: '99901',
+            case_name: 'Briginshaw v Briginshaw',
+            court: 'HCA',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (cit === '[2007] HCA 22') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            jade_article_id: '99902',
+            case_name: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+            court: 'HCA',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/jade/case/99901') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          article_id: '99901',
+          case_name: 'Briginshaw v Briginshaw',
+          court: 'HCA',
+          url: 'https://jade.io/article/99901',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.pathname === '/api/jade/case/99902') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          article_id: '99902',
+          case_name: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+          court: 'HCA',
+          url: 'https://jade.io/article/99902',
+          paragraphs: [
+            { text: 'HIGH COURT OF AUSTRALIA' },
+            { text: 'Catchwords: Equity — Fiduciary duties — Knowing assistance.' },
+            {
+              text: 'Intermediate appellate courts and trial judges in Australia should not depart from decisions in intermediate appellate courts in another jurisdiction unless convinced that the interpretation is plainly wrong.',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.pathname === '/api/citations/citing-cases') {
+      return new Response(JSON.stringify({ ok: true, results: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const client = new AuslawApiClient({ baseUrl: 'http://127.0.0.1:9025', timeoutMs: 5000 }, fakeFetch);
+  const payload = makeSampleDiscoveryPayload();
+  payload.equitableInterests = [];
+  payload.precedentLineage = [];
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Briginshaw v Evans',
+      neutralCitation: '(1938) 60 CLR 336',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+    {
+      caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+      neutralCitation: '[2007] HCA 22',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+  ];
+
+  const result = await enrichAndQuarantineWithAuslaw({
+    payload,
+    targetJurisdiction: 'cth',
+    resolvedCitations: [],
+    sources: [],
+    auslawClient: client,
+    auslawReachable: true,
+    requestedExplicitly: true,
+  });
+
+  // Briginshaw v Evans must be quarantined (not verified against Briginshaw v Briginshaw)
+  assert.equal(result.payload.leadingAuthorities.length, 1);
+  assert.equal(
+    result.payload.leadingAuthorities[0].caseName,
+    'Farah Constructions Pty Ltd v Say-Dee Pty Ltd'
+  );
+  assert.ok(
+    result.payload.leadingAuthorities[0].pinpointExcerpt?.includes(
+      'Intermediate appellate courts and trial judges in Australia'
+    )
+  );
+  assert.ok(
+    result.payload.quarantinedCitations?.some((q) => q.caseName === 'Briginshaw v Evans')
+  );
 });

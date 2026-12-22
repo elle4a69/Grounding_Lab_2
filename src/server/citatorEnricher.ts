@@ -39,6 +39,11 @@ export interface AuthorityCandidateMetadata {
 }
 
 const GENERIC_PARTY_TOKENS = new Set([
+  'the',
+  'and',
+  'for',
+  'inc',
+  'corp',
   'pty',
   'ltd',
   'limited',
@@ -47,6 +52,58 @@ const GENERIC_PARTY_TOKENS = new Set([
   'group',
   'investments',
 ]);
+
+const BOILERPLATE_PARAGRAPH_PATTERNS: RegExp[] = [
+  /^(?:barnet\s*jade|jade\.io|austlii|judgment|reasons\s+for\s+judgment|catchwords|headnote|counsel|solicitors?|coram|hearing\s+dates?|date\s+of\s+(?:judgment|order|hearing)|citation|court|before|between|plaintiff|defendant|appellant|respondent|applicant|order|orders)\b[:\s]*/i,
+  /^page\s+\d+\s+of\s+\d+\b/i,
+  /^\[?(?:1[5-9]|20)\d{2}\]?\s+(?:\d{1,4}\s+)?[A-Za-z]{2,10}\s+\d{1,5}\s*$/,
+  /^https?:\/\/\S+$/i,
+];
+
+/**
+ * Selects the first substantive judgment paragraph from JADE paragraphs,
+ * filtering out OCR/editorial/citator header boilerplate lines and preferring
+ * paragraphs that match key terms when provided.
+ */
+export function selectSubstantiveParagraph(
+  paragraphs: unknown[],
+  keyTerms: string[] = []
+): string | undefined {
+  if (!Array.isArray(paragraphs) || paragraphs.length === 0) return undefined;
+
+  const substantive: string[] = [];
+  for (const rawPara of paragraphs) {
+    const text =
+      typeof rawPara === 'string'
+        ? rawPara
+        : rawPara && typeof rawPara === 'object' && typeof (rawPara as { text?: unknown }).text === 'string'
+          ? (rawPara as { text: string }).text
+          : '';
+    const trimmed = text.replace(/\s+/g, ' ').trim();
+    if (!trimmed) continue;
+    if (BOILERPLATE_PARAGRAPH_PATTERNS.some((pat) => pat.test(trimmed))) continue;
+    // Skip short all-caps / non-sentence header lines (e.g. "HIGH COURT OF AUSTRALIA")
+    const isAllCaps = trimmed === trimmed.toUpperCase() && /[A-Z]/.test(trimmed);
+    if (isAllCaps && trimmed.length < 100) continue;
+    if (trimmed.length < 35 && !/[.!?]$/.test(trimmed)) continue;
+    substantive.push(trimmed);
+  }
+
+  if (substantive.length === 0) return undefined;
+
+  const normalizedTerms = keyTerms
+    .map((t) => coerceTrimmedString(t).toLowerCase())
+    .filter((t) => t.length >= 3);
+  if (normalizedTerms.length > 0) {
+    const termMatch = substantive.find((para) => {
+      const lower = para.toLowerCase();
+      return normalizedTerms.some((term) => lower.includes(term));
+    });
+    if (termMatch) return termMatch;
+  }
+
+  return substantive[0];
+}
 
 export function isJadeSearchResultsUrl(url?: string): boolean {
   const raw = coerceTrimmedString(url);
@@ -92,9 +149,25 @@ export function parseStatutoryAuthorityTarget(
 
   const extractPrimarySection = (text: string): string | undefined => {
     const m = text.match(
-      /\b(?:ss?|sections?|regs?|regulations?|cls?|clauses?)\.?\s*(\d+[A-Za-z0-9()]*)(?:\s*[–-]\s*\d+[A-Za-z0-9()]*)?/i
+      /\b(ss?|sections?|regs?|regulations?|cls?|clauses?)\.?\s*(\d+(?:-[A-Za-z0-9]+)?[A-Za-z0-9()]*(?:\([^)]+\))?)(?:\s*[–-]\s*\d+(?:-[A-Za-z0-9]+)?[A-Za-z0-9()]*)?/i
     );
-    return m ? m[1] : undefined;
+    if (!m) return undefined;
+    const prefix = m[1].toLowerCase();
+    const captured = m[2];
+    const isPluralPrefix =
+      prefix === 'ss' ||
+      prefix === 'sections' ||
+      prefix === 'regs' ||
+      prefix === 'regulations' ||
+      prefix === 'cls' ||
+      prefix === 'clauses';
+    if (isPluralPrefix) {
+      const rangeParts = captured.match(/^(\d+)-(\d+)$/);
+      if (rangeParts && Number(rangeParts[2]) > Number(rangeParts[1])) {
+        return rangeParts[1];
+      }
+    }
+    return captured;
   };
 
   if (/\b(?:Australian\s+Consumer\s+Law|ACL)\b/i.test(combined)) {
@@ -107,8 +180,18 @@ export function parseStatutoryAuthorityTarget(
     };
   }
 
+  if (/\b(?:National\s+Credit\s+Code|NCC)\b/i.test(combined)) {
+    const section = extractPrimarySection(combined);
+    return {
+      act: 'National Consumer Credit Protection Act 2009',
+      schedule: 'Schedule 1',
+      jurisdiction: 'cth',
+      ...(section ? { section } : {}),
+    };
+  }
+
   const actMatch = combined.match(
-    /\b([A-Z][A-Za-z0-9'&-]{0,30}(?:\s+(?:of|and|the|for|in|on|to|with|by|at|[A-Z][A-Za-z0-9'&-]{0,30})){0,8}\s+(?:Act|Code|Regulations?|Rules|Ordinance)\s+(?:1[5-9]|20)\d{2})(?:\s*\((Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?/
+    /\b([A-Z][A-Za-z0-9'&-]{0,30}(?:\s+(?:of|and|the|for|in|on|to|with|by|at|or|as|a|an|\([A-Za-z0-9\s'&-]+\)|[A-Z][A-Za-z0-9'&-]{0,30})){0,14}\s+(?:Act|Code|Regulations?|Rules|Ordinance)\s+(?:1[5-9]|20)\d{2})(?:\s*\((Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\))?/i
   );
   if (!actMatch) return null;
 
@@ -133,7 +216,23 @@ function extractDistinctivePartyTokens(caseName?: string): string[] {
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
-    .filter((t) => t.length >= 4 && !GENERIC_PARTY_TOKENS.has(t));
+    .filter((t) => t.length >= 3 && !GENERIC_PARTY_TOKENS.has(t));
+}
+
+function splitCasePartyTokens(caseName?: string): {
+  leftTokens: string[];
+  rightTokens: string[];
+} | null {
+  const raw = coerceTrimmedString(caseName);
+  if (!raw) return null;
+  const vsMatch = raw.match(/\s+v\.?\s+/i);
+  if (!vsMatch || vsMatch.index === undefined) return null;
+  const leftRaw = raw.slice(0, vsMatch.index);
+  const rightRaw = raw.slice(vsMatch.index + vsMatch[0].length);
+  return {
+    leftTokens: extractDistinctivePartyTokens(leftRaw),
+    rightTokens: extractDistinctivePartyTokens(rightRaw),
+  };
 }
 
 /**
@@ -151,16 +250,44 @@ export function doesCandidateMatchTargetAuthority(
 
   const citText = coerceTrimmedString(target.citation);
   const neutralMatch = citText.match(/\[((?:1[5-9]|20)\d{2})\]\s+([A-Za-z]{2,12})\s+(\d{1,5})/);
+  const reportedMatch = citText.match(
+    /(?:\(((?:1[5-9]|20)\d{2})\)|\[((?:1[5-9]|20)\d{2})\])\s+(\d{1,4})\s+(CLR|ALR|FCR|FLR|NSWLR|VR|VLR|Qd R|SASR|WAR|ACSR|ATPR|BPR)\s+(\d{1,5})\b/i
+  );
   const yearMatch = citText.match(/\b(1[5-9]\d{2}|20\d{2})\b/);
-  const targetYear = neutralMatch ? Number(neutralMatch[1]) : yearMatch ? Number(yearMatch[1]) : undefined;
+  const targetYear = neutralMatch
+    ? Number(neutralMatch[1])
+    : reportedMatch
+      ? Number(reportedMatch[1] || reportedMatch[2])
+      : yearMatch
+        ? Number(yearMatch[1])
+        : undefined;
   const targetNum = neutralMatch ? neutralMatch[3] : undefined;
 
   const isClr = /(?:\(\d{4}\)|\[\d{4}\])\s+\d{1,4}\s+CLR\s+\d{1,5}\b/i.test(citText);
+  const reportedSeries = reportedMatch ? reportedMatch[4].toUpperCase() : undefined;
   const expectedCourt = neutralMatch
     ? neutralMatch[2].toUpperCase()
     : isClr
       ? 'HCA'
-      : undefined;
+      : reportedSeries === 'NSWLR'
+        ? 'NSW'
+        : reportedSeries === 'VR' || reportedSeries === 'VLR'
+          ? 'V'
+          : reportedSeries === 'QD R'
+            ? 'Q'
+            : reportedSeries === 'SASR'
+              ? 'SASC'
+              : reportedSeries === 'WAR'
+                ? 'WA'
+                : undefined;
+
+  const matchesExpectedCourt = (courtValue: string): boolean => {
+    if (!expectedCourt) return true;
+    if (expectedCourt.length <= 2) {
+      return courtValue.startsWith(expectedCourt) || courtValue.includes(expectedCourt);
+    }
+    return courtValue.includes(expectedCourt);
+  };
 
   if (url) {
     const austliiMatch = url.match(/\/au\/cases\/[a-z]+\/([A-Za-z0-9_]+)\/(\d{4})\/(\d+)\.html/i);
@@ -171,7 +298,7 @@ export function doesCandidateMatchTargetAuthority(
       if (targetYear && Math.abs(urlYear - targetYear) > 1) {
         return false;
       }
-      if (expectedCourt && urlCourt !== expectedCourt) {
+      if (expectedCourt && !matchesExpectedCourt(urlCourt)) {
         return false;
       }
       if (targetNum && urlNum !== targetNum) {
@@ -180,25 +307,82 @@ export function doesCandidateMatchTargetAuthority(
     }
   }
 
+  const candCitationStrings = [
+    coerceTrimmedString(candidate.neutralCitation),
+    coerceTrimmedString(candidate.reportedCitation),
+    coerceTrimmedString(candidate.citation),
+  ].filter(Boolean);
+
   if (candidate.year !== undefined && candidate.year !== null && candidate.year !== '') {
     const candYear = Number(candidate.year);
     if (Number.isFinite(candYear) && targetYear && Math.abs(candYear - targetYear) > 1) {
       return false;
     }
+  } else if (targetYear && candCitationStrings.length > 0) {
+    const candYearStr = candCitationStrings[0].match(/\b(1[5-9]\d{2}|20\d{2})\b/);
+    if (candYearStr) {
+      const candYear = Number(candYearStr[1]);
+      if (Number.isFinite(candYear) && Math.abs(candYear - targetYear) > 1) {
+        return false;
+      }
+    }
+  }
+
+  if (neutralMatch) {
+    for (const cStr of candCitationStrings) {
+      const candNeutral = cStr.match(/\[((?:1[5-9]|20)\d{2})\]\s+([A-Za-z]{2,12})\s+(\d{1,5})/);
+      if (candNeutral) {
+        if (
+          Math.abs(Number(candNeutral[1]) - Number(neutralMatch[1])) > 1 ||
+          candNeutral[2].toUpperCase() !== neutralMatch[2].toUpperCase() ||
+          candNeutral[3] !== neutralMatch[3]
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+
+  if (reportedMatch) {
+    for (const cStr of candCitationStrings) {
+      const candReported = cStr.match(
+        /(?:\(((?:1[5-9]|20)\d{2})\)|\[((?:1[5-9]|20)\d{2})\])\s+(\d{1,4})\s+(CLR|ALR|FCR|FLR|NSWLR|VR|VLR|Qd R|SASR|WAR|ACSR|ATPR|BPR)\s+(\d{1,5})\b/i
+      );
+      if (candReported) {
+        if (
+          candReported[3] !== reportedMatch[3] ||
+          candReported[4].toUpperCase() !== reportedMatch[4].toUpperCase() ||
+          candReported[5] !== reportedMatch[5]
+        ) {
+          return false;
+        }
+      }
+    }
   }
 
   const candCourt = coerceTrimmedString(candidate.court).toUpperCase();
-  if (expectedCourt && candCourt && !candCourt.includes(expectedCourt)) {
+  if (expectedCourt && candCourt && !matchesExpectedCourt(candCourt)) {
     return false;
   }
 
-  const targetTokens = extractDistinctivePartyTokens(target.caseName);
   const candTitle = coerceTrimmedString(candidate.caseName || candidate.title);
-  if (targetTokens.length > 0 && candTitle) {
+  if (candTitle) {
     const candLower = candTitle.toLowerCase().replace(/[^a-z0-9\s]/g, ' ');
-    const matched = targetTokens.filter((tok) => candLower.includes(tok)).length;
-    if (matched === 0) {
-      return false;
+    const splitSides = splitCasePartyTokens(target.caseName);
+    if (splitSides && splitSides.leftTokens.length > 0 && splitSides.rightTokens.length > 0) {
+      const leftMatched = splitSides.leftTokens.some((tok) => candLower.includes(tok));
+      const rightMatched = splitSides.rightTokens.some((tok) => candLower.includes(tok));
+      if (!leftMatched || !rightMatched) {
+        return false;
+      }
+    } else {
+      const targetTokens = extractDistinctivePartyTokens(target.caseName);
+      if (targetTokens.length > 0) {
+        const matched = targetTokens.filter((tok) => candLower.includes(tok)).length;
+        if (matched === 0) {
+          return false;
+        }
+      }
     }
   }
 
@@ -936,6 +1120,56 @@ export async function enrichAndQuarantineWithAuslaw(params: {
           }
 
           let pinpointExcerpt: string | undefined;
+          const pinpointNum = extractParagraphNumber(target.pinpoint);
+
+          if (isVerified) {
+            // Enrich via JADE deep judgment if article_id is known
+            if (jadeArticleId) {
+              const jadeRes = await auslawClient.getJadeCase(
+                jadeArticleId,
+                pinpointNum ? Math.max(1, pinpointNum - 1) : 1,
+                pinpointNum ? 5 : 15
+              );
+              if (jadeRes.ok && jadeRes.data) {
+                const jd = jadeRes.data;
+                const jdUrl = coerceTrimmedString(
+                  jd.canonical_url || jd.public_mnc_url || jd.url
+                );
+                const jdMatches = doesCandidateMatchTargetAuthority(target, {
+                  url: jdUrl || undefined,
+                  caseName: jd.case_name,
+                  court: jd.court,
+                });
+                if (!jdMatches) {
+                  // Reject & quarantine if JADE case_name/court/URL fails strict authority match
+                  isVerified = false;
+                  verifiedUrl = undefined;
+                  jadeArticleId = undefined;
+                  pinpointExcerpt = undefined;
+                } else {
+                  if (jdUrl) {
+                    verifiedUrl = jdUrl;
+                  } else if (!verifiedUrl) {
+                    verifiedUrl = `https://jade.io/article/${jadeArticleId}`;
+                  }
+                  if (jd.court) court = coerceTrimmedString(jd.court) || court;
+                  if (typeof jd.authority_currency === 'string') {
+                    treatmentSignals.push(jd.authority_currency);
+                  }
+                  if (Array.isArray(jd.paragraphs) && jd.paragraphs.length > 0) {
+                    const keyTerms = [
+                      ...extractDistinctivePartyTokens(target.caseName),
+                      ...(target.pinpoint ? [target.pinpoint] : []),
+                    ];
+                    const selected = selectSubstantiveParagraph(jd.paragraphs, keyTerms);
+                    if (selected) {
+                      pinpointExcerpt = selected.slice(0, 420);
+                    }
+                  }
+                }
+              }
+            }
+          }
 
           if (isVerified) {
             citationsVerified += 1;
@@ -955,50 +1189,6 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                     treatmentSignals.push(rec.judicial_treatment);
                   }
                   if (typeof rec.signal === 'string') treatmentSignals.push(rec.signal);
-                }
-              }
-            }
-
-            // Enrich via JADE deep judgment if article_id is known
-            const pinpointNum = extractParagraphNumber(target.pinpoint);
-            if (jadeArticleId) {
-              const jadeRes = await auslawClient.getJadeCase(
-                jadeArticleId,
-                pinpointNum ? Math.max(1, pinpointNum - 1) : 1,
-                pinpointNum ? 5 : 15
-              );
-              if (jadeRes.ok && jadeRes.data) {
-                const jd = jadeRes.data;
-                const jdUrl = coerceTrimmedString(
-                  jd.canonical_url || jd.public_mnc_url || jd.url
-                );
-                if (
-                  jdUrl &&
-                  doesCandidateMatchTargetAuthority(target, {
-                    url: jdUrl,
-                    caseName: jd.case_name,
-                    court: jd.court,
-                  })
-                ) {
-                  verifiedUrl = jdUrl;
-                } else if (!verifiedUrl) {
-                  verifiedUrl = `https://jade.io/article/${jadeArticleId}`;
-                }
-                if (jd.court) court = coerceTrimmedString(jd.court) || court;
-                if (typeof jd.authority_currency === 'string') {
-                  treatmentSignals.push(jd.authority_currency);
-                }
-                if (Array.isArray(jd.paragraphs) && jd.paragraphs.length > 0) {
-                  const rawPara = jd.paragraphs[0];
-                  const text =
-                    typeof rawPara === 'string'
-                      ? rawPara
-                      : typeof rawPara?.text === 'string'
-                        ? rawPara.text
-                        : '';
-                  if (text.trim()) {
-                    pinpointExcerpt = text.trim().slice(0, 420);
-                  }
                 }
               }
             }
