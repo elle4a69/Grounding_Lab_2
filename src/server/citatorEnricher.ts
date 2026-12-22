@@ -893,8 +893,7 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     if (isReferenced) return true;
     const isNegativelyTreated =
       auth.judicialTreatment === 'overruled' ||
-      auth.judicialTreatment === 'doubted' ||
-      auth.judicialTreatment === 'distinguished';
+      auth.judicialTreatment === 'doubted';
     const isUnlinked = !auth.verifiedUrl && !auth.jadeArticleId;
     return !(isNegativelyTreated || isUnlinked);
   });

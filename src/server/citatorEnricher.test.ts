@@ -1056,3 +1056,66 @@ test('enrichAndQuarantineWithAuslaw sets Statute (<Jur>), passes schedule to ext
     'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
   ]);
 });
+
+test('quarantineAndEnrichDiscoveryPayload retains linked distinguished authorities while pruning overruled or doubted orphans', () => {
+  const payload = makeSampleDiscoveryPayload();
+  payload.causesOfAction = [];
+  payload.equitableInterests = [];
+  payload.precedentLineage = [];
+  payload.equitableBarsAndDefences = [];
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Linked Distinguished Authority',
+      neutralCitation: '[2016] HCA 10',
+      courtLevel: 'HCA',
+      bindingStatus: 'binding',
+      verifiedInSources: true,
+      officialDomainVerified: true,
+    },
+    {
+      caseName: 'Orphan Doubted Authority',
+      neutralCitation: '[2014] NSWCA 20',
+      courtLevel: 'NSWCA',
+      bindingStatus: 'binding',
+      verifiedInSources: true,
+      officialDomainVerified: true,
+    },
+  ];
+
+  const citatorMap = new Map<string, CitatorCheckEvidence>([
+    [
+      '[2016] hca 10',
+      {
+        citation: '[2016] HCA 10',
+        citatorVerified: true,
+        judicialTreatment: 'distinguished',
+        verifiedUrl: 'https://jade.io/article/10001',
+        jadeArticleId: '10001',
+        court: 'HCA',
+      },
+    ],
+    [
+      '[2014] nswca 20',
+      {
+        citation: '[2014] NSWCA 20',
+        citatorVerified: true,
+        judicialTreatment: 'doubted',
+        verifiedUrl: 'https://jade.io/article/10002',
+        jadeArticleId: '10002',
+        court: 'NSWCA',
+      },
+    ],
+  ]);
+
+  const result = quarantineAndEnrichDiscoveryPayload({
+    payload,
+    targetJurisdiction: 'nsw',
+    resolvedCitations: [],
+    sources: [],
+    citatorEvidenceMap: citatorMap,
+  });
+
+  assert.equal(result.payload.leadingAuthorities.length, 1);
+  assert.equal(result.payload.leadingAuthorities[0].neutralCitation, '[2016] HCA 10');
+  assert.equal(result.payload.leadingAuthorities[0].judicialTreatment, 'distinguished');
+});

@@ -312,7 +312,7 @@ function resolveCitationsServerSide(params: {
   });
 }
 
-function buildSearchDirectives(config: SearchRunConfig, resolvedPrompt: string): string {
+export function buildSearchDirectives(config: SearchRunConfig, resolvedPrompt: string): string {
   const parts: string[] = [];
 
   if (config.strictDomains && config.enableGoogleSearch) {
@@ -331,6 +331,12 @@ function buildSearchDirectives(config: SearchRunConfig, resolvedPrompt: string):
     }
   } else {
     parts.push(resolvedPrompt);
+  }
+
+  if (config.enableGoogleSearch) {
+    parts.push(
+      'MANDATORY TOOL INVOCATION: You MUST execute at least one googleSearch tool call on official sources before answering — never answer solely from prompt context or parametric memory.'
+    );
   }
 
   if (config.recencyWindow && config.recencyWindow !== 'any') {
@@ -1813,10 +1819,10 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
       config: stage1Config,
     };
 
-    const stage1Resp = await ai.models.generateContent(stage1Request as any);
-    const stage1DurationMs = Date.now() - stage1Start;
-    const serializedResp = JSON.parse(JSON.stringify(stage1Resp));
-    const s1Tokens = extractUsageTokens(stage1Resp.usageMetadata);
+    let stage1Resp = await ai.models.generateContent(stage1Request as any);
+    let stage1DurationMs = Date.now() - stage1Start;
+    let serializedResp = JSON.parse(JSON.stringify(stage1Resp));
+    let s1Tokens = extractUsageTokens(stage1Resp.usageMetadata);
 
     rawApiCalls.push({
       stage:
@@ -1836,6 +1842,60 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
         : undefined,
     });
 
+    let extracted = extractGroundingFromResponse(serializedResp, config);
+
+    // Bounded 1x Stage-1 retry if googleSearch was enabled but the model answered with 0 search queries & 0 sources
+    if (
+      config.enableGoogleSearch &&
+      extracted.executedQueries.length === 0 &&
+      extracted.sources.length === 0
+    ) {
+      const retryStart = Date.now();
+      const strictOps = config.strictDomains ? buildStrictSiteOperators(config).combined : '';
+      const hardDirective = [
+        'CRITICAL RETRY REQUIREMENT: Your previous response executed ZERO googleSearch tool calls.',
+        'You MUST invoke the googleSearch tool now before generating any answer. Do NOT answer from prompt context or memory alone.',
+        strictOps ? `Append these exact domain operators to your googleSearch query: ${strictOps}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const retryRequest = {
+        model: effectiveModel,
+        contents: `${hardDirective}\n\n${directivePrompt}`,
+        config: stage1Config,
+      };
+      const retryResp = await ai.models.generateContent(retryRequest as any);
+      const retryDurationMs = Date.now() - retryStart;
+      const retrySerialized = JSON.parse(JSON.stringify(retryResp));
+      const retryTokens = extractUsageTokens(retryResp.usageMetadata);
+
+      rawApiCalls.push({
+        stage: 'Stage 1 — Grounded Search Retry (Zero-Query Guard)',
+        model: effectiveModel,
+        durationMs: retryDurationMs,
+        request: retryRequest,
+        response: retrySerialized,
+        usageMetadata: retryResp.usageMetadata
+          ? {
+              promptTokenCount: retryTokens.promptTokens,
+              candidatesTokenCount: retryTokens.candidateTokens,
+              totalTokenCount: retryTokens.totalTokens,
+            }
+          : undefined,
+      });
+
+      const retryExtracted = extractGroundingFromResponse(retrySerialized, config);
+      stage1Resp = retryResp;
+      stage1DurationMs += retryDurationMs;
+      serializedResp = retrySerialized;
+      s1Tokens = {
+        promptTokens: s1Tokens.promptTokens + retryTokens.promptTokens,
+        candidateTokens: s1Tokens.candidateTokens + retryTokens.candidateTokens,
+        totalTokens: s1Tokens.totalTokens + retryTokens.totalTokens,
+      };
+      extracted = retryExtracted;
+    }
+
     groundedAnswerText = stage1Resp.text ?? '';
     usageMetadata = stage1Resp.usageMetadata
       ? {
@@ -1845,7 +1905,6 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
         }
       : undefined;
 
-    const extracted = extractGroundingFromResponse(serializedResp, config);
     executedQueries = extracted.executedQueries;
     sources = extracted.sources;
     claimMappings = extracted.claimMappings;
@@ -3839,7 +3898,7 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
         if (auslawRetrievedSources.length >= 15) break;
       }
       if (lines.length > 0) {
-        auslawEvidenceNote = `Verified primary JADE/AustLII authorities retrieved from local AusLaw :9025 API:\n${lines.join('\n')}`;
+        auslawEvidenceNote = `Supplementary local AusLaw :9025 citator leads (you MUST still execute googleSearch queries on the allowed official domains to ground and verify doctrinal claims):\n${lines.join('\n')}`;
       }
     }
   }
@@ -3933,6 +3992,13 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
     if (run.groundingIntegrity?.status === 'grounding_failed' && run.sources.length > 0) {
       run.groundingIntegrity.sourcesRetrieved = run.sources.length;
     }
+    run.llmEnvelope.sources = run.sources.map((s) => ({
+      id: s.index,
+      title: s.title,
+      domain: s.domain,
+      url: s.uri,
+      filterStatus: s.filterStatus,
+    }));
   }
 
   // Strict Fail-Closed Gate: If retrieval failed (0 grounded sources and no AusLaw sources), return structuredData: null & empty discovery with diagnostic coverageGaps[].

@@ -5,8 +5,10 @@ import {
   LEGAL_ELEMENT_SCHEMA,
   buildCleanAuslawSearchQuery,
   buildLegalDiscoveryPromptSections,
+  buildSearchDirectives,
   normalizeElementList,
 } from './searchEngine.ts';
+import { mergeSearchRunConfig } from '../lib/defaults.ts';
 import type { AustralianJurisdictionCode } from '../types/search.ts';
 
 test('buildCleanAuslawSearchQuery strips prompt boilerplate and extracts concise legal/factual + statute/jurisdiction cues', () => {
@@ -158,4 +160,25 @@ test('buildLegalDiscoveryPromptSections enforces pillar purity, multi-jurisdicti
     .equitableInterests;
   assert.match(eqProps.description || '', /equitable rescission ab initio/i);
   assert.match(eqProps.description || '', /restitutio in integrum/i);
+});
+
+test('buildSearchDirectives appends mandatory googleSearch tool invocation directive when enableGoogleSearch is true', () => {
+  const enabledCfg = mergeSearchRunConfig({
+    prompt: 'Test legal discovery prompt',
+    enableGoogleSearch: true,
+    strictDomains: true,
+    allowedDomains: ['jade.io'],
+  });
+  const withSearch = buildSearchDirectives(enabledCfg, 'Test legal discovery prompt');
+  assert.match(
+    withSearch,
+    /MANDATORY TOOL INVOCATION: You MUST execute at least one googleSearch tool call on official sources before answering/i
+  );
+
+  const disabledCfg = mergeSearchRunConfig({
+    prompt: 'Test legal discovery prompt',
+    enableGoogleSearch: false,
+  });
+  const withoutSearch = buildSearchDirectives(disabledCfg, 'Test legal discovery prompt');
+  assert.ok(!/MANDATORY TOOL INVOCATION/i.test(withoutSearch));
 });
