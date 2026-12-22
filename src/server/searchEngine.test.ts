@@ -4,8 +4,11 @@ import {
   LEGAL_DISCOVERY_RESPONSE_SCHEMA,
   LEGAL_ELEMENT_SCHEMA,
   buildCleanAuslawSearchQuery,
+  buildFocusedDoctrinalSearchQueries,
   buildLegalDiscoveryPromptSections,
+  buildLegalDiscoveryResponseSchema,
   buildSearchDirectives,
+  mergePreRetrievalLeadGroups,
   normalizeElementList,
   normalizeLegalDiscoveryPayload,
   stripAuslawLeadsForSearchRetry,
@@ -365,4 +368,111 @@ test('buildCleanAuslawSearchQuery preserves parenthetical Act cues and buildLega
   assert.match(sections, /quantifiedLedgerApplication/);
   assert.match(sections, /NEVER pad unrelated doctrines/);
   assert.match(sections, /NEVER emit "Unverified in retrieved sources"/);
+});
+
+test('buildLegalDiscoveryResponseSchema dynamically requires quantifiedLedgerApplication when factSummary has monetary cues without mutating module constant', () => {
+  const baseRequired = (
+    LEGAL_DISCOVERY_RESPONSE_SCHEMA.properties as Record<string, { items: { required: string[] } }>
+  ).remediesAndPriorities.items.required;
+  assert.ok(!baseRequired.includes('quantifiedLedgerApplication'));
+
+  const withDollar = buildLegalDiscoveryResponseSchema(
+    'Contractor withheld $150,000 milestone invoice plus 10% GST and pre-judgment interest.'
+  );
+  const withDollarReq = (
+    withDollar.properties as Record<string, { items: { required: string[] } }>
+  ).remediesAndPriorities.items.required;
+  assert.ok(withDollarReq.includes('quantifiedLedgerApplication'));
+
+  const withKeyword = buildLegalDiscoveryResponseSchema(
+    'Plaintiff claims principal sum and damages for breach.'
+  );
+  const withKeywordReq = (
+    withKeyword.properties as Record<string, { items: { required: string[] } }>
+  ).remediesAndPriorities.items.required;
+  assert.ok(withKeywordReq.includes('quantifiedLedgerApplication'));
+
+  const nonMonetary = buildLegalDiscoveryResponseSchema(
+    'Declaratory relief regarding boundary easement over rural land.'
+  );
+  const nonMonetaryReq = (
+    nonMonetary.properties as Record<string, { items: { required: string[] } }>
+  ).remediesAndPriorities.items.required;
+  assert.ok(!nonMonetaryReq.includes('quantifiedLedgerApplication'));
+
+  // Module-level constant MUST remain unmutated
+  assert.ok(!baseRequired.includes('quantifiedLedgerApplication'));
+
+  // Prompt guidance addresses both monetary reconciliation and non-monetary remedies
+  const sections = buildLegalDiscoveryPromptSections({
+    question: 'Assess remedies.',
+    claimType: 'mixed',
+    jurisdictionCode: 'vic',
+    jurisdictionDisplay: 'Victoria',
+  }).join('\n');
+  assert.match(sections, /Not applicable — non-monetary relief/);
+});
+
+test('buildFocusedDoctrinalSearchQueries selects 2-4 focused 3-5-word doctrinal queries per pillar and falls back to primarySearchQuery when no cues fire', () => {
+  const clQueries = buildFocusedDoctrinalSearchQueries(
+    'Assess common law claims.',
+    'Supplier gave an oral assurance creating a collateral warranty, breached milestone terms causing consequential loss, and made a fraudulent misrepresentation.',
+    'common_law'
+  );
+  assert.ok(clQueries.length >= 2 && clQueries.length <= 4);
+  for (const q of clQueries) {
+    const wordCount = q.trim().split(/\s+/).length;
+    assert.ok(wordCount >= 3 && wordCount <= 5, `Expected 3-5 words, got: "${q}"`);
+  }
+  assert.ok(clQueries.some((q) => /collateral warranty/i.test(q)));
+  assert.ok(clQueries.some((q) => /deceit/i.test(q)));
+
+  const eqQueries = buildFocusedDoctrinalSearchQueries(
+    'Assess equitable claims.',
+    'Claimant seeks rescission ab initio for fraudulent inducement, fiduciary account of profits, and faces a laches defence.',
+    'equity'
+  );
+  assert.ok(eqQueries.length >= 2 && eqQueries.length <= 4);
+  assert.ok(eqQueries.some((q) => /equitable rescission/i.test(q)));
+  assert.ok(eqQueries.some((q) => /fiduciary duty/i.test(q)));
+
+  const statQueries = buildFocusedDoctrinalSearchQueries(
+    'Assess statutory claims.',
+    'Company engaged in misleading and deceptive conduct in trade or commerce, director was involved in the contravention, and GST adjustment arose.',
+    'statutory'
+  );
+  assert.ok(statQueries.length >= 2 && statQueries.length <= 4);
+  assert.ok(statQueries.some((q) => /misleading deceptive/i.test(q)));
+  assert.ok(statQueries.some((q) => /accessorial liability/i.test(q)));
+
+  // Fallback to primarySearchQuery when no doctrine cues fire
+  const fallbackQueries = buildFocusedDoctrinalSearchQueries(
+    'Assess unusual maritime salvage custom in Hobart.',
+    'Vessel drifted off Bruny Island.',
+    'common_law'
+  );
+  assert.equal(fallbackQueries.length, 1);
+  assert.match(fallbackQueries[0], /maritime|salvage|Bruny/i);
+});
+
+test('mergePreRetrievalLeadGroups enforces 32-source cap and prevents earlier non-doctrinal leads from starving doctrinal query groups', () => {
+  const nonDoctrinal = [
+    Array.from({ length: 24 }, (_, i) => ({ url: `https://jade.io/article/stat-${i}`, group: 'stat' })),
+  ];
+  const doctrinal = [
+    Array.from({ length: 5 }, (_, i) => ({ url: `https://jade.io/article/doc0-${i}`, group: 'doc0' })),
+    Array.from({ length: 5 }, (_, i) => ({ url: `https://jade.io/article/doc1-${i}`, group: 'doc1' })),
+    Array.from({ length: 5 }, (_, i) => ({ url: `https://jade.io/article/doc2-${i}`, group: 'doc2' })),
+    Array.from({ length: 5 }, (_, i) => ({ url: `https://jade.io/article/doc3-${i}`, group: 'doc3' })),
+  ];
+
+  const merged = mergePreRetrievalLeadGroups(nonDoctrinal, doctrinal, 32, 4);
+  assert.equal(merged.length, 32);
+
+  // Every doctrinal group contributes 3 leads without being starved by the 24 non-doctrinal leads
+  for (const g of ['doc0', 'doc1', 'doc2', 'doc3']) {
+    const count = merged.filter((m) => m.group === g).length;
+    assert.equal(count, 3, `Expected 3 leads from ${g}, got ${count}`);
+  }
+  assert.equal(merged.filter((m) => m.group === 'stat').length, 20);
 });

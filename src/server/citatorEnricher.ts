@@ -423,14 +423,29 @@ function splitCasePartyTokens(caseName?: string): {
   };
 }
 
+const REPORTED_SERIES_PATTERN =
+  'CLR|ALR|ALJR|FCR|FLR|NSWLR|VR|VLR|Qd R|SASR|WAR|Tas R|ACTLR|NTLR|ACSR|ATPR|BPR';
+
+const TARGET_REPORTED_CITATION_REGEX = new RegExp(
+  `(?:\\(((?:1[5-9]|20)\\d{2})\\)|\\[((?:1[5-9]|20)\\d{2})\\])\\s+(\\d{1,4})\\s+(${REPORTED_SERIES_PATTERN})\\s+(\\d{1,5})\\b`,
+  'i'
+);
+
+const CANDIDATE_REPORTED_CITATION_REGEX = new RegExp(
+  `(?:(?:\\(((?:1[5-9]|20)\\d{2})\\)|\\[((?:1[5-9]|20)\\d{2})\\])\\s+)?(\\d{1,4})\\s+(${REPORTED_SERIES_PATTERN})\\s+(\\d{1,5})\\b`,
+  'i'
+);
+
 /**
  * Primary-decision URL & metadata guard preventing citing-case URLs, JADE search SPA URLs,
  * mismatched AustLII courts/years/numbers, or unrelated case titles from poisoning verification.
  */
 export function doesCandidateMatchTargetAuthority(
   target: { citation: string; caseName?: string },
-  candidate: AuthorityCandidateMetadata
+  candidate: AuthorityCandidateMetadata,
+  options?: { allowReportedPageCorrection?: boolean }
 ): boolean {
+  const allowPageCorrection = Boolean(options?.allowReportedPageCorrection);
   const url = coerceTrimmedString(candidate.url);
   if (url && isJadeSearchResultsUrl(url)) {
     return false;
@@ -438,9 +453,7 @@ export function doesCandidateMatchTargetAuthority(
 
   const citText = coerceTrimmedString(target.citation);
   const neutralMatch = citText.match(/\[((?:1[5-9]|20)\d{2})\]\s+([A-Za-z]{2,12})\s+(\d{1,5})/);
-  const reportedMatch = citText.match(
-    /(?:\(((?:1[5-9]|20)\d{2})\)|\[((?:1[5-9]|20)\d{2})\])\s+(\d{1,4})\s+(CLR|ALR|FCR|FLR|NSWLR|VR|VLR|Qd R|SASR|WAR|ACSR|ATPR|BPR)\s+(\d{1,5})\b/i
-  );
+  const reportedMatch = citText.match(TARGET_REPORTED_CITATION_REGEX);
   const yearMatch = citText.match(/\b(1[5-9]\d{2}|20\d{2})\b/);
   const targetYear = neutralMatch
     ? Number(neutralMatch[1])
@@ -452,12 +465,15 @@ export function doesCandidateMatchTargetAuthority(
   const targetNum = neutralMatch ? neutralMatch[3] : undefined;
 
   const isClr = /(?:\(\d{4}\)|\[\d{4}\])\s+\d{1,4}\s+CLR\s+\d{1,5}\b/i.test(citText);
-  const allowPreAustraliaActPrivyCouncil =
-    !neutralMatch && isClr && targetYear !== undefined && targetYear <= 1987;
   const reportedSeries = reportedMatch ? reportedMatch[4].toUpperCase() : undefined;
+  const allowPreAustraliaActPrivyCouncil =
+    !neutralMatch &&
+    (isClr || reportedSeries === 'ALJR') &&
+    targetYear !== undefined &&
+    targetYear <= 1987;
   const expectedCourt = neutralMatch
     ? neutralMatch[2].toUpperCase()
-    : isClr
+    : isClr || reportedSeries === 'ALJR'
       ? 'HCA'
       : reportedSeries === 'NSWLR'
         ? 'NSW'
@@ -469,7 +485,13 @@ export function doesCandidateMatchTargetAuthority(
               ? 'SASC'
               : reportedSeries === 'WAR'
                 ? 'WA'
-                : undefined;
+                : reportedSeries === 'TAS R'
+                  ? 'TAS'
+                  : reportedSeries === 'ACTLR'
+                    ? 'ACT'
+                    : reportedSeries === 'NTLR'
+                      ? 'NT'
+                      : undefined;
 
   const matchesExpectedCourt = (courtValue: string): boolean => {
     if (!expectedCourt) return true;
@@ -481,18 +503,27 @@ export function doesCandidateMatchTargetAuthority(
     ) {
       return true;
     }
+    if (expectedCourt === 'NT') {
+      return courtValue.startsWith('NT');
+    }
     if (expectedCourt.length <= 2) {
       return courtValue.startsWith(expectedCourt) || courtValue.includes(expectedCourt);
     }
     return courtValue.includes(expectedCourt);
   };
 
+  let urlYearFromAustlii: number | undefined;
+  let urlCourtFromAustlii: string | undefined;
   if (url) {
     const austliiMatch = url.match(/\/au\/cases\/[a-z]+\/([A-Za-z0-9_]+)\/(\d{4})\/(\d+)\.html/i);
     if (austliiMatch) {
       const urlCourt = austliiMatch[1].toUpperCase();
       const urlYear = Number(austliiMatch[2]);
       const urlNum = austliiMatch[3];
+      urlCourtFromAustlii = urlCourt;
+      if (Number.isFinite(urlYear)) {
+        urlYearFromAustlii = urlYear;
+      }
       if (targetYear && Math.abs(urlYear - targetYear) > 1) {
         return false;
       }
@@ -521,15 +552,27 @@ export function doesCandidateMatchTargetAuthority(
       }
     }
   } else if (candCitationStrings.length > 0) {
-    const candYearStr = candCitationStrings[0].match(/\b(1[5-9]\d{2}|20\d{2})\b/);
-    if (candYearStr) {
-      const parsedCandYear = Number(candYearStr[1]);
-      if (Number.isFinite(parsedCandYear)) {
-        candYear = parsedCandYear;
-        if (targetYear && Math.abs(candYear - targetYear) > 1) {
-          return false;
+    for (const cStr of candCitationStrings) {
+      const candYearStr = cStr.match(/\b(1[5-9]\d{2}|20\d{2})\b/);
+      if (candYearStr) {
+        const parsedCandYear = Number(candYearStr[1]);
+        if (Number.isFinite(parsedCandYear)) {
+          candYear = parsedCandYear;
+          if (targetYear && Math.abs(candYear - targetYear) > 1) {
+            return false;
+          }
+          break;
         }
       }
+    }
+  }
+  if (candYear === undefined && urlYearFromAustlii !== undefined) {
+    candYear = urlYearFromAustlii;
+  }
+
+  if (allowPageCorrection) {
+    if (targetYear === undefined || candYear === undefined || Math.abs(candYear - targetYear) > 1) {
+      return false;
     }
   }
 
@@ -548,16 +591,16 @@ export function doesCandidateMatchTargetAuthority(
     }
   }
 
+  let sawCandidateReported = false;
   if (reportedMatch) {
     for (const cStr of candCitationStrings) {
-      const candReported = cStr.match(
-        /(?:(?:\(((?:1[5-9]|20)\d{2})\)|\[((?:1[5-9]|20)\d{2})\])\s+)?(\d{1,4})\s+(CLR|ALR|FCR|FLR|NSWLR|VR|VLR|Qd R|SASR|WAR|ACSR|ATPR|BPR)\s+(\d{1,5})\b/i
-      );
+      const candReported = cStr.match(CANDIDATE_REPORTED_CITATION_REGEX);
       if (candReported) {
+        sawCandidateReported = true;
         if (
           candReported[3] !== reportedMatch[3] ||
           candReported[4].toUpperCase() !== reportedMatch[4].toUpperCase() ||
-          candReported[5] !== reportedMatch[5]
+          (!allowPageCorrection && candReported[5] !== reportedMatch[5])
         ) {
           return false;
         }
@@ -569,28 +612,54 @@ export function doesCandidateMatchTargetAuthority(
   const detectedCandCourt = rawCandCourt
     ? detectCourtFromCitation(undefined, rawCandCourt)
     : undefined;
-  const candCourt = (
+  let candCourt = (
     detectedCandCourt && detectedCandCourt.courtCode !== 'UNKNOWN'
       ? detectedCandCourt.courtCode
       : rawCandCourt
   ).toUpperCase();
+  if (!candCourt) {
+    for (const cStr of candCitationStrings) {
+      const candNeutral = cStr.match(/\[((?:1[5-9]|20)\d{2})\]\s+([A-Za-z]{2,12})\s+(\d{1,5})/);
+      if (candNeutral) {
+        candCourt = candNeutral[2].toUpperCase();
+        break;
+      }
+    }
+  }
+  if (!candCourt && urlCourtFromAustlii) {
+    candCourt = urlCourtFromAustlii;
+  }
   if (expectedCourt && candCourt && !matchesExpectedCourt(candCourt)) {
     return false;
   }
+  if (allowPageCorrection && reportedMatch && !sawCandidateReported && expectedCourt) {
+    if (!candCourt || !matchesExpectedCourt(candCourt)) {
+      return false;
+    }
+  }
 
   const candTitle = coerceTrimmedString(candidate.caseName || candidate.title);
+  if (allowPageCorrection && (!candTitle || isBareCitationOrCourtTitle(candTitle))) {
+    return false;
+  }
   if (candTitle && !isBareCitationOrCourtTitle(candTitle)) {
     const targetCaptions = coerceTrimmedString(target.caseName)
       .split(';')
       .map((s) => s.trim())
       .filter(Boolean);
+    if (allowPageCorrection && targetCaptions.length === 0) {
+      return false;
+    }
     const candCaptions = candTitle
       .split(';')
       .map((s) => s.trim())
       .filter(Boolean);
 
     const yearsCompatibleForTypo =
-      targetYear !== undefined && candYear !== undefined && Math.abs(candYear - targetYear) <= 1;
+      !allowPageCorrection &&
+      targetYear !== undefined &&
+      candYear !== undefined &&
+      Math.abs(candYear - targetYear) <= 1;
 
     const matchSideTokens = (
       targetSideRaw: string,
@@ -670,6 +739,7 @@ export function doesCandidateMatchTargetAuthority(
 export interface CitatorCheckEvidence {
   citation: string;
   canonicalCitation?: string;
+  citationCorrected?: boolean;
   jadeDoctrinalText?: string;
   citatorVerified: boolean;
   judicialTreatment: JudicialTreatment;
@@ -971,6 +1041,7 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
       jadeArticleId: citator?.jadeArticleId,
       pinpointExcerpt: citator?.pinpointExcerpt,
       canonicalCitation: citator?.canonicalCitation,
+      citationCorrected: Boolean(citator?.citationCorrected),
       jadeDoctrinalText: citator?.jadeDoctrinalText,
     };
   };
@@ -1004,7 +1075,8 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     cleanLeadingAuthorities.push({
       ...auth,
       neutralCitation:
-        evalRes.canonicalCitation && shouldBackPopulateCitation(auth.neutralCitation, auth.caseName)
+        evalRes.canonicalCitation &&
+        (evalRes.citationCorrected || shouldBackPopulateCitation(auth.neutralCitation, auth.caseName))
           ? evalRes.canonicalCitation
           : auth.neutralCitation,
       courtLevel: evalRes.normalizedCourtLevel || auth.courtLevel,
@@ -1038,7 +1110,8 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     cleanPrecedentLineage.push({
       ...entry,
       citation:
-        evalRes.canonicalCitation && shouldBackPopulateCitation(entry.citation, entry.authority)
+        evalRes.canonicalCitation &&
+        (evalRes.citationCorrected || shouldBackPopulateCitation(entry.citation, entry.authority))
           ? evalRes.canonicalCitation
           : entry.citation,
       court: evalRes.normalizedCourtLevel || entry.court,
@@ -1122,7 +1195,8 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
       kept.push({
         ...ref,
         citation:
-          evalRes.canonicalCitation && shouldBackPopulateCitation(ref.citation, ref.caseName)
+          evalRes.canonicalCitation &&
+          (evalRes.citationCorrected || shouldBackPopulateCitation(ref.citation, ref.caseName))
             ? evalRes.canonicalCitation
             : ref.citation,
         courtLevel: evalRes.normalizedCourtLevel || ref.courtLevel,
@@ -1760,7 +1834,8 @@ export async function enrichAndQuarantineWithAuslaw(params: {
 
           const extractValOutcome = (
             res: Awaited<ReturnType<AuslawApiClient['validateCitation']>>,
-            requireCaseNameForMatch = false
+            requireCaseNameForMatch = false,
+            matchOptions?: { allowReportedPageCorrection?: boolean }
           ) => {
             const d = res.data;
             const url =
@@ -1770,22 +1845,44 @@ export async function enrichAndQuarantineWithAuslaw(params: {
             const courtStr = normalizeCandidateCourtString(d?.court) || undefined;
             const citStr = coerceTrimmedString(d?.citation || d?.normalized) || undefined;
             const rawRecord = d as Record<string, unknown> | undefined;
-            const canonicalCand = coerceTrimmedString(
+            const neutralCand = coerceTrimmedString(
               rawRecord?.neutralCitation ||
                 rawRecord?.neutral_citation ||
-                rawRecord?.mnc ||
-                rawRecord?.aglc4_citation ||
-                d?.normalized ||
-                d?.citation
+                rawRecord?.mnc
             );
+            const reportedCand = coerceTrimmedString(
+              rawRecord?.reported_citation || rawRecord?.reportedCitation
+            );
+            const canonicalCand = matchOptions?.allowReportedPageCorrection
+              ? coerceTrimmedString(
+                  reportedCand ||
+                    neutralCand ||
+                    rawRecord?.aglc4_citation ||
+                    d?.normalized ||
+                    d?.citation
+                )
+              : coerceTrimmedString(
+                  neutralCand ||
+                    rawRecord?.aglc4_citation ||
+                    reportedCand ||
+                    d?.normalized ||
+                    d?.citation
+                );
             const matches =
               (!requireCaseNameForMatch || Boolean(caseName)) &&
-              doesCandidateMatchTargetAuthority(cleanLookupTarget, {
-                url,
-                caseName,
-                court: courtStr,
-                citation: citStr,
-              });
+              doesCandidateMatchTargetAuthority(
+                cleanLookupTarget,
+                {
+                  url,
+                  caseName,
+                  court: courtStr,
+                  citation: citStr,
+                  neutralCitation: neutralCand || undefined,
+                  reportedCitation: reportedCand || undefined,
+                  year: rawRecord?.year as string | number | undefined,
+                },
+                matchOptions
+              );
             const verified = Boolean(
               matches &&
                 res.ok &&
@@ -1837,6 +1934,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
           }
 
           let isVerified = valOutcome.verified;
+          let citationCorrected = false;
           let verifiedUrl = valOutcome.matches ? valOutcome.url : undefined;
           let jadeArticleId = valOutcome.articleId;
           let court = valOutcome.matches ? valOutcome.courtStr : undefined;
@@ -2003,6 +2101,175 @@ export async function enrichAndQuarantineWithAuslaw(params: {
             }
           }
 
+          // Step 4: Bounded wrong-page reported citation recovery via `${cleanLookupCaseName} ${year}`
+          const reportedTargetMatch = target.citation.match(TARGET_REPORTED_CITATION_REGEX);
+          const targetReportedYear = reportedTargetMatch
+            ? reportedTargetMatch[1] || reportedTargetMatch[2]
+            : undefined;
+          if (!isVerified && reportedTargetMatch && cleanLookupCaseName && targetReportedYear) {
+            const recoveryQuery = `${cleanLookupCaseName} ${targetReportedYear}`.trim();
+            const recValRes = await auslawClient.validateCitation(recoveryQuery, true);
+            const recValOutcome = extractValOutcome(recValRes, true, {
+              allowReportedPageCorrection: true,
+            });
+            if (recValOutcome.verified && recValOutcome.canonicalCitation) {
+              isVerified = true;
+              citationCorrected = true;
+              verifiedUrl = verifiedUrl || recValOutcome.url;
+              jadeArticleId = jadeArticleId || recValOutcome.articleId;
+              court = court || recValOutcome.courtStr;
+              canonicalCitation = recValOutcome.canonicalCitation;
+              resolvedCaseName = resolvedCaseName || recValOutcome.caseName;
+              treatmentSignals.push(
+                recValOutcome.d?.treatment,
+                recValOutcome.d?.authority_currency
+              );
+              validatedNameAndJadeUrl = Boolean(
+                recValOutcome.caseName && verifiedUrl && /jade\.io/i.test(verifiedUrl)
+              );
+            }
+
+            if (!isVerified) {
+              const recSearchRes = await auslawClient.searchCitation(recoveryQuery);
+              if (recSearchRes.ok && recSearchRes.data) {
+                const sData = recSearchRes.data as Record<string, unknown>;
+                const resultsArr = Array.isArray(sData.results) ? sData.results : [];
+                const matchedHit = resultsArr.find((item) => {
+                  if (!item || typeof item !== 'object') return false;
+                  const rec = item as Record<string, unknown>;
+                  const recArticleId = rec.article_id ?? rec.jade_article_id;
+                  const recParallelMnc = coerceTrimmedString(
+                    rec.neutralCitation || rec.neutral_citation || rec.mnc
+                  );
+                  const recReported = coerceTrimmedString(
+                    rec.reported_citation || rec.reportedCitation
+                  );
+                  const recCit = coerceTrimmedString(rec.citation || rec.normalized);
+                  const hasCanonical =
+                    isRealCaseOrStatutoryCitation(recReported) ||
+                    isRealCaseOrStatutoryCitation(recParallelMnc) ||
+                    isRealCaseOrStatutoryCitation(recCit);
+                  if (!hasCanonical) return false;
+                  const hasRecoveryAnchor =
+                    (recArticleId !== undefined &&
+                      recArticleId !== null &&
+                      String(recArticleId).trim() !== '') ||
+                    Boolean(recParallelMnc);
+                  const hitUrl =
+                    coerceTrimmedString(rec.canonical_url || rec.public_mnc_url || rec.url) ||
+                    undefined;
+                  return doesCandidateMatchTargetAuthority(
+                    cleanLookupTarget,
+                    {
+                      url:
+                        hasRecoveryAnchor && hitUrl && isJadeSearchResultsUrl(hitUrl)
+                          ? undefined
+                          : hitUrl,
+                      caseName: coerceTrimmedString(rec.case_name || rec.caseName) || undefined,
+                      title: coerceTrimmedString(rec.title) || undefined,
+                      court: rec.court as AuthorityCandidateMetadata['court'],
+                      reportedCitation: recReported || undefined,
+                      neutralCitation: recParallelMnc || undefined,
+                      citation: recCit || undefined,
+                      year: rec.year as string | number | undefined,
+                    },
+                    { allowReportedPageCorrection: true }
+                  );
+                }) as Record<string, unknown> | undefined;
+
+                if (matchedHit) {
+                  const hitArticleId = matchedHit.article_id ?? matchedHit.jade_article_id;
+                  const hitParallelMnc = coerceTrimmedString(
+                    matchedHit.neutralCitation || matchedHit.neutral_citation || matchedHit.mnc
+                  );
+                  const hitReported = coerceTrimmedString(
+                    matchedHit.reported_citation || matchedHit.reportedCitation
+                  );
+                  const hitCit = coerceTrimmedString(matchedHit.citation || matchedHit.normalized);
+                  const hitUrl = coerceTrimmedString(
+                    matchedHit.canonical_url || matchedHit.public_mnc_url || matchedHit.url
+                  );
+                  const recoveredCanonical = isRealCaseOrStatutoryCitation(hitReported)
+                    ? hitReported
+                    : isRealCaseOrStatutoryCitation(hitParallelMnc)
+                      ? hitParallelMnc
+                      : isRealCaseOrStatutoryCitation(hitCit)
+                        ? hitCit
+                        : undefined;
+
+                  if (recoveredCanonical) {
+                    if (
+                      hitArticleId !== undefined &&
+                      hitArticleId !== null &&
+                      String(hitArticleId).trim()
+                    ) {
+                      isVerified = true;
+                      citationCorrected = true;
+                      canonicalCitation = recoveredCanonical;
+                      if (!jadeArticleId) jadeArticleId = String(hitArticleId);
+                      verifiedUrl =
+                        verifiedUrl ||
+                        (hitUrl && !isJadeSearchResultsUrl(hitUrl)
+                          ? hitUrl
+                          : `https://jade.io/article/${jadeArticleId}`);
+                    } else if (hitParallelMnc) {
+                      const parallelVal = await auslawClient.validateCitation(hitParallelMnc, true);
+                      const pData = parallelVal.data;
+                      const pUrl = coerceTrimmedString(
+                        pData?.canonical_url || pData?.public_mnc_url || pData?.url
+                      );
+                      const pMatches = doesCandidateMatchTargetAuthority(
+                        {
+                          citation: hitParallelMnc,
+                          caseName: cleanLookupCaseName || target.caseName,
+                        },
+                        {
+                          url: pUrl || undefined,
+                          caseName:
+                            coerceTrimmedString(pData?.case_name || pData?.caseName) || undefined,
+                          court: pData?.court as AuthorityCandidateMetadata['court'],
+                        }
+                      );
+                      if (parallelVal.ok && pMatches && pUrl && !isJadeSearchResultsUrl(pUrl)) {
+                        isVerified = true;
+                        citationCorrected = true;
+                        canonicalCitation = recoveredCanonical;
+                        verifiedUrl = verifiedUrl || pUrl;
+                        if (!jadeArticleId) {
+                          const pArtId = pData?.jade_article_id ?? pData?.article_id;
+                          if (pArtId !== undefined && pArtId !== null && String(pArtId).trim()) {
+                            jadeArticleId = String(pArtId);
+                          }
+                        }
+                      }
+                    } else if (hitUrl && !isJadeSearchResultsUrl(hitUrl)) {
+                      isVerified = true;
+                      citationCorrected = true;
+                      canonicalCitation = recoveredCanonical;
+                      verifiedUrl = verifiedUrl || hitUrl;
+                    }
+
+                    if (isVerified) {
+                      if (!court) {
+                        const normHitCourt = normalizeCandidateCourtString(matchedHit.court);
+                        if (normHitCourt) court = normHitCourt;
+                      }
+                      if (!resolvedCaseName) {
+                        const candidateName =
+                          coerceTrimmedString(
+                            matchedHit.case_name || matchedHit.caseName || matchedHit.title
+                          ) || undefined;
+                        if (candidateName) {
+                          resolvedCaseName = candidateName;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
           let pinpointExcerpt: string | undefined;
           let jadeDoctrinalText: string | undefined;
           const pinpointNum = extractParagraphNumber(target.pinpoint);
@@ -2035,14 +2302,37 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                 const jdUrl = coerceTrimmedString(
                   jd.canonical_url || jd.public_mnc_url || jd.url
                 );
-                const jdMatches = doesCandidateMatchTargetAuthority(cleanLookupTarget, {
-                  url: jdUrl || undefined,
-                  caseName: jd.case_name,
-                  court: jd.court,
-                });
+                const jdRaw = jd as unknown as Record<string, unknown>;
+                const jdNeutral =
+                  coerceTrimmedString(jd.mnc || jd.neutralCitation || jd.aglc4_citation) ||
+                  undefined;
+                const jdReported =
+                  coerceTrimmedString(jdRaw.reported_citation || jdRaw.reportedCitation) ||
+                  undefined;
+                const jdYear = jdRaw.year as string | number | undefined;
+                const jdHasCitationOrYear = Boolean(
+                  jdNeutral ||
+                    jdReported ||
+                    (jdYear !== undefined && jdYear !== null && jdYear !== '')
+                );
+                const jdMatches = doesCandidateMatchTargetAuthority(
+                  cleanLookupTarget,
+                  {
+                    url: jdUrl || undefined,
+                    caseName: jd.case_name,
+                    court: jd.court,
+                    neutralCitation: jdNeutral,
+                    reportedCitation: jdReported,
+                    year: jdYear,
+                  },
+                  citationCorrected && jdHasCitationOrYear
+                    ? { allowReportedPageCorrection: true }
+                    : undefined
+                );
                 if (!jdMatches) {
                   // Reject & quarantine if JADE case_name/court/URL fails strict authority match
                   isVerified = false;
+                  citationCorrected = false;
                   verifiedUrl = undefined;
                   jadeArticleId = undefined;
                   pinpointExcerpt = undefined;
@@ -2142,11 +2432,12 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                 const list =
                   (Array.isArray(citingRes.data.results) ? citingRes.data.results : null) ||
                   (Array.isArray(citingRes.data.citing_cases) ? citingRes.data.citing_cases : []);
-                const targetCourtInfo = detectCourtFromCitation(target.citation, court);
+                const effectiveTargetCitation = canonicalCitation || target.citation;
+                const targetCourtInfo = detectCourtFromCitation(effectiveTargetCitation, court);
                 const targetRank =
                   targetCourtInfo.courtCode !== 'UNKNOWN'
                     ? computeAustralianBindingStatus({
-                        citation: target.citation,
+                        citation: effectiveTargetCitation,
                         courtLevel: court,
                         targetJurisdiction,
                       }).hierarchyRank
@@ -2236,6 +2527,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
           const evidence: CitatorCheckEvidence = {
             citation: target.citation,
             canonicalCitation,
+            ...(citationCorrected ? { citationCorrected: true } : {}),
             jadeDoctrinalText,
             citatorVerified: isVerified,
             judicialTreatment: isVerified

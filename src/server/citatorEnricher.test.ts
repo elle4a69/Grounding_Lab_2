@@ -1815,3 +1815,293 @@ test('enrichAndQuarantineWithAuslaw uses composite keys, strips placeholders, ba
   assert.equal(gstCalls.length, 12);
   assert.equal(corpCalls.length, 12);
 });
+
+test('doesCandidateMatchTargetAuthority supports all 9 AU jurisdiction reported series (Tas R, ACTLR, NTLR, ALJR) and allowReportedPageCorrection guards', () => {
+  // 9-jurisdiction reported series alignment
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2014) 24 Tas R 110', caseName: 'Tasmanian Timber Pty Ltd v State of Tasmania' },
+      { reportedCitation: '(2014) 24 Tas R 110', caseName: 'Tasmanian Timber Pty Ltd v State of Tasmania', court: 'TASSC', year: 2014 }
+    ),
+    true
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2014) 24 Tas R 110', caseName: 'Tasmanian Timber Pty Ltd v State of Tasmania' },
+      { reportedCitation: '(2014) 24 Tas R 110', caseName: 'Tasmanian Timber Pty Ltd v State of Tasmania', court: 'NSWCA', year: 2014 }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2016) 11 ACTLR 55', caseName: 'Canberra Builders Pty Ltd v Territory Planning Authority' },
+      { reportedCitation: '(2016) 11 ACTLR 55', caseName: 'Canberra Builders Pty Ltd v Territory Planning Authority', court: 'ACTCA', year: 2016 }
+    ),
+    true
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(2015) 35 NTLR 42', caseName: 'Darwin Marine Services v Northern Territory' },
+      { reportedCitation: '(2015) 35 NTLR 42', caseName: 'Darwin Marine Services v Northern Territory', court: 'NTCA', year: 2015 }
+    ),
+    true
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 69 ALJR 527', caseName: 'Northern Territory v Mengel' },
+      { reportedCitation: '(1995) 69 ALJR 527', caseName: 'Northern Territory v Mengel', court: 'HCA', year: 1995 }
+    ),
+    true
+  );
+
+  // Strict default rejects wrong page
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { reportedCitation: '(1995) 184 CLR 102', caseName: 'Northern Territory v Mengel', court: 'HCA', year: 1995 }
+    ),
+    false
+  );
+
+  // allowReportedPageCorrection permits page difference when series+vol, year ±1, and both party sides match
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { reportedCitation: '(1995) 184 CLR 102', caseName: 'Northern Territory v Mengel', court: 'HCA', year: 1995 },
+      { allowReportedPageCorrection: true }
+    ),
+    true
+  );
+
+  // Neutral-only candidate with matching court, year, and both party sides passes allowReportedPageCorrection
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { neutralCitation: '[1995] HCA 65', caseName: 'Northern Territory v Mengel' },
+      { allowReportedPageCorrection: true }
+    ),
+    true
+  );
+
+  // Reject blank/bare title, mismatched party, mismatched year, missing year, mismatched volume, or mismatched court
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { reportedCitation: '(1995) 184 CLR 102', caseName: '', court: 'HCA', year: 1995 },
+      { allowReportedPageCorrection: true }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { reportedCitation: '(1995) 184 CLR 102', caseName: 'Northern Territory v Unrelated Corp', court: 'HCA', year: 1995 },
+      { allowReportedPageCorrection: true }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { reportedCitation: '(1995) 185 CLR 102', caseName: 'Northern Territory v Mengel', court: 'HCA', year: 1995 },
+      { allowReportedPageCorrection: true }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { reportedCitation: '(1998) 184 CLR 102', caseName: 'Northern Territory v Mengel', court: 'HCA', year: 1998 },
+      { allowReportedPageCorrection: true }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { caseName: 'Northern Territory v Mengel', court: 'HCA' },
+      { allowReportedPageCorrection: true }
+    ),
+    false
+  );
+  assert.equal(
+    doesCandidateMatchTargetAuthority(
+      { citation: '(1995) 184 CLR 223', caseName: 'Northern Territory v Mengel' },
+      { neutralCitation: '[1995] NSWCA 65', caseName: 'Northern Territory v Mengel' },
+      { allowReportedPageCorrection: true }
+    ),
+    false
+  );
+});
+
+test('enrichAndQuarantineWithAuslaw Step 4 recovers wrong-page reported citation (1995) 184 CLR 223 -> (1995) 184 CLR 102 and rewrites across all authority arrays', async () => {
+  const mockFetch: typeof fetch = async (input) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    const url = new URL(urlStr);
+
+    if (url.pathname === '/api/citations/validate') {
+      const q = url.searchParams.get('citation') || '';
+      if (q === 'Northern Territory v Mengel 1995') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            case_name: 'Northern Territory v Mengel',
+            reported_citation: '(1995) 184 CLR 102',
+            court: 'HCA',
+            year: 1995,
+            jade_article_id: '77102',
+            canonical_url: 'https://jade.io/article/77102',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      // Steps 1 & 3 fail for the wrong-page citation and for mismatched-party/year cases
+      return new Response(JSON.stringify({ ok: true, valid: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    if (url.pathname === '/api/citations/search') {
+      const q = url.searchParams.get('citation') || '';
+      if (q === 'Wrong Party v Someone 1995') {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                case_name: 'Unrelated Alpha v Unrelated Beta',
+                reported_citation: '(1995) 184 CLR 102',
+                court: 'HCA',
+                year: 1995,
+                article_id: 77103,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ results: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    if (url.pathname === '/api/jade/case/77102') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          article_id: '77102',
+          case_name: 'Northern Territory v Mengel',
+          reported_citation: '(1995) 184 CLR 102',
+          court: 'HCA',
+          year: 1995,
+          url: 'https://jade.io/article/77102',
+          catchwords: ['Tort', 'Misfeasance in public office', 'Unlawful act', 'Damages'],
+          paragraphs: [
+            'Misfeasance in public office requires an invalid or unauthorised act done maliciously or with knowledge of invalidity causing loss.',
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.pathname === '/api/citations/citing-cases') {
+      return new Response(JSON.stringify({ ok: true, results: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const client = new AuslawApiClient({ baseUrl: 'http://127.0.0.1:9025', timeoutMs: 5000 }, mockFetch);
+  const payload = makeSampleDiscoveryPayload();
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Northern Territory v Mengel',
+      neutralCitation: '(1995) 184 CLR 223',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+    {
+      caseName: 'Wrong Party v Someone',
+      neutralCitation: '(1995) 184 CLR 223',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+  ];
+  payload.precedentLineage = [
+    {
+      authority: 'Northern Territory v Mengel',
+      citation: '(1995) 184 CLR 223',
+      court: 'HCA',
+      year: '1995',
+      role: 'high_court_reception',
+      proposition: 'Misfeasance in public office requires knowledge or reckless indifference.',
+    },
+  ];
+  payload.causesOfAction = [
+    {
+      id: 'COA-001',
+      name: 'Misfeasance in Public Office',
+      category: 'tort',
+      jurisdiction: 'nt',
+      elements: [
+        {
+          elementKey: 'ELM-001',
+          label: 'Invalid or unauthorised act',
+          legalTest: 'Public officer commits an invalid or unauthorised act causing loss.',
+          burdenOfProof: 'plaintiff',
+          standardOfProof: 'balance_of_probabilities',
+          requiredFactualPredicate: 'Unlawful quarantine notice issued without authority.',
+          verifiedAuthorities: [
+            {
+              caseName: 'Northern Territory v Mengel',
+              citation: '(1995) 184 CLR 223',
+              citatorVerified: false,
+              judicialTreatment: 'unverified',
+              bindingStatus: 'unknown',
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  payload.equitableInterests = [];
+  payload.equitableBarsAndDefences = [];
+  payload.statutoryOverlays = [];
+
+  const enriched = await enrichAndQuarantineWithAuslaw({
+    payload,
+    targetJurisdiction: 'nt',
+    resolvedCitations: [],
+    sources: [],
+    auslawClient: client,
+    auslawReachable: true,
+    requestedExplicitly: true,
+  });
+
+  // Recovered authority is rewritten to (1995) 184 CLR 102 across all 3 arrays; mismatched party is quarantined
+  assert.equal(enriched.payload.leadingAuthorities.length, 1);
+  assert.equal(enriched.payload.leadingAuthorities[0].neutralCitation, '(1995) 184 CLR 102');
+  assert.equal(enriched.payload.leadingAuthorities[0].citatorVerified, true);
+  assert.equal(enriched.payload.leadingAuthorities[0].bindingStatus, 'binding');
+
+  assert.equal(enriched.payload.precedentLineage.length, 1);
+  assert.equal(enriched.payload.precedentLineage[0].citation, '(1995) 184 CLR 102');
+
+  const elemAuths = enriched.payload.causesOfAction[0].elements[0].verifiedAuthorities;
+  assert.equal(elemAuths.length, 1);
+  assert.equal(elemAuths[0].citation, '(1995) 184 CLR 102');
+
+  // Wrong Party v Someone was NOT falsely recovered and was quarantined
+  assert.ok(
+    enriched.payload.quarantinedCitations.some((q) => q.caseName === 'Wrong Party v Someone')
+  );
+});
