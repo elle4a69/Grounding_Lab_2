@@ -182,6 +182,7 @@ docker run -p 3030:8080 --env-file .env grounding-lab
 | Variable | Default | Description |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | *(required)* | Server-side Gemini API key. Never exposed to the browser. |
+| `GEMINI_REQUEST_TIMEOUT_MS` | `180000` | Per-request timeout (ms) for Gemini API calls (clamped between `10000` and `360000`). |
 | `PORT` | `3000` | HTTP server listen port (e.g. `3030` for local controller setups). |
 | `PUBLIC_APP_URL` | `""` | Public HTTPS origin used when generating OpenAPI server URLs. |
 | `DATABASE_URL` | *(optional)* | Full PostgreSQL connection URI (takes precedence over `SQL_*` vars). |

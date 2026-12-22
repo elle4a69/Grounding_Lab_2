@@ -4,7 +4,26 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { SearchModelId, ThinkingLevelChoice } from '../types/search.ts';
 
-const GEMINI_REQUEST_TIMEOUT_MS = 75_000;
+const DEFAULT_GEMINI_REQUEST_TIMEOUT_MS = 180_000;
+const MIN_GEMINI_REQUEST_TIMEOUT_MS = 10_000;
+const MAX_GEMINI_REQUEST_TIMEOUT_MS = 360_000;
+
+export function resolveGeminiRequestTimeoutMs(
+  envValue: string | undefined = process.env.GEMINI_REQUEST_TIMEOUT_MS
+): number {
+  const raw = (envValue ?? '').trim();
+  if (!raw) return DEFAULT_GEMINI_REQUEST_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_GEMINI_REQUEST_TIMEOUT_MS;
+  }
+  return Math.min(
+    MAX_GEMINI_REQUEST_TIMEOUT_MS,
+    Math.max(MIN_GEMINI_REQUEST_TIMEOUT_MS, Math.trunc(parsed))
+  );
+}
+
+const GEMINI_REQUEST_TIMEOUT_MS = resolveGeminiRequestTimeoutMs();
 
 let sharedClient: GoogleGenAI | null = null;
 let sharedBetaClient: GoogleGenAI | null = null;

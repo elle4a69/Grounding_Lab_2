@@ -10,7 +10,10 @@ import {
   stripAuslawLeadsForSearchRetry,
 } from './searchEngine.ts';
 import { mergeSearchRunConfig } from '../lib/defaults.ts';
-import { generateContentWithTimeout } from './gemini.ts';
+import {
+  generateContentWithTimeout,
+  resolveGeminiRequestTimeoutMs,
+} from './gemini.ts';
 import type { GoogleGenAI } from '@google/genai';
 import type { AustralianJurisdictionCode } from '../types/search.ts';
 
@@ -270,4 +273,16 @@ test('buildCleanAuslawSearchQuery strips role legends, redaction tags, and event
   assert.match(cleaned, /misrepresented|turnover/i);
   assert.match(cleaned, /insolvency|uncommercial/i);
   assert.ok(cleaned.length <= 180);
+});
+
+test('resolveGeminiRequestTimeoutMs defaults to 180000ms, clamps to [10000, 360000], and rejects invalid/non-positive values', () => {
+  assert.equal(resolveGeminiRequestTimeoutMs(undefined), 180_000);
+  assert.equal(resolveGeminiRequestTimeoutMs(''), 180_000);
+  assert.equal(resolveGeminiRequestTimeoutMs('   '), 180_000);
+  assert.equal(resolveGeminiRequestTimeoutMs('abc'), 180_000);
+  assert.equal(resolveGeminiRequestTimeoutMs('-10'), 180_000);
+  assert.equal(resolveGeminiRequestTimeoutMs('0'), 180_000);
+  assert.equal(resolveGeminiRequestTimeoutMs('5000'), 10_000);
+  assert.equal(resolveGeminiRequestTimeoutMs('500000'), 360_000);
+  assert.equal(resolveGeminiRequestTimeoutMs('240000'), 240_000);
 });
