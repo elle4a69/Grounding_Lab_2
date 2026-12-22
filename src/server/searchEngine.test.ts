@@ -7,6 +7,7 @@ import {
   buildLegalDiscoveryPromptSections,
   buildSearchDirectives,
   normalizeElementList,
+  stripAuslawLeadsForSearchRetry,
 } from './searchEngine.ts';
 import { mergeSearchRunConfig } from '../lib/defaults.ts';
 import { generateContentWithTimeout } from './gemini.ts';
@@ -232,4 +233,22 @@ test('generateContentWithTimeout fails closed when both attempts time out', asyn
     /timed out/i
   );
   assert.equal(calls, 2);
+});
+
+test('stripAuslawLeadsForSearchRetry strips local AusLaw :9025 citator leads without altering original prompt or trailing directives', () => {
+  const original = [
+    'Research Question: Negligence claim with statutory overlay.',
+    'Supplementary local AusLaw :9025 citator leads (you MUST still execute googleSearch queries on the allowed official domains to ground and verify doctrinal claims):\n- Case A [2020] HCA 1 — https://jade.io/article/1\n- Case B [2021] NSWCA 2 — https://jade.io/article/2',
+    'Extract strictly grounded Australian legal doctrine.',
+    'MANDATORY TOOL INVOCATION: You MUST execute at least one googleSearch tool call.',
+  ].join('\n\n');
+
+  const stripped = stripAuslawLeadsForSearchRetry(original);
+  assert.ok(!/Supplementary local AusLaw :9025 citator leads/i.test(stripped));
+  assert.ok(!/https:\/\/jade\.io\/article\/1/i.test(stripped));
+  assert.match(stripped, /Research Question: Negligence claim/);
+  assert.match(stripped, /Extract strictly grounded Australian legal doctrine/);
+  assert.match(stripped, /MANDATORY TOOL INVOCATION/);
+  // Original string remains untouched
+  assert.match(original, /Supplementary local AusLaw :9025 citator leads/);
 });

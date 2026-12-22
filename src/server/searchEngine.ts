@@ -317,6 +317,13 @@ function resolveCitationsServerSide(params: {
   });
 }
 
+export function stripAuslawLeadsForSearchRetry(prompt: string): string {
+  return prompt
+    .replace(/\n*Supplementary local AusLaw :9025 citator leads[^\n]*:[\s\S]*?(?=\n{2,}|$)/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function buildSearchDirectives(config: SearchRunConfig, resolvedPrompt: string): string {
   const parts: string[] = [];
 
@@ -1864,9 +1871,10 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
       ]
         .filter(Boolean)
         .join(' ');
+      const retryPrompt = stripAuslawLeadsForSearchRetry(directivePrompt);
       const retryRequest = {
         model: effectiveModel,
-        contents: `${hardDirective}\n\n${directivePrompt}`,
+        contents: `${hardDirective}\n\n${retryPrompt}`,
         config: stage1Config,
       };
       const retryResp = await generateContentWithTimeout(ai, retryRequest as any);
