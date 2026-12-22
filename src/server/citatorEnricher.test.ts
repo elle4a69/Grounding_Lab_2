@@ -570,8 +570,8 @@ test('enrichAndQuarantineWithAuslaw verifies CCA/ACL via getLegislationSection a
   assert.ok(citingCalls.includes('Campbell v Backoffice Investments Pty Ltd'));
   assert.ok(citingCalls.includes('Wardley Australia Ltd v Western Australia'));
 
-  // statutoryOverlays verified asAtDate
-  assert.equal(result.adapterStatus.sectionsVerifiedAsAt, 1);
+  // statutoryOverlays + enacted statutory authority verified
+  assert.equal(result.adapterStatus.sectionsVerifiedAsAt, 2);
   assert.equal(result.payload.statutoryOverlays[0].asAtVerified, true);
 });
 
@@ -847,4 +847,212 @@ test('enrichAndQuarantineWithAuslaw rejects JADE case_name failing two-side v ma
   assert.ok(
     result.payload.quarantinedCitations?.some((q) => q.caseName === 'Briginshaw v Evans')
   );
+});
+
+test('enrichAndQuarantineWithAuslaw sets Statute (<Jur>), passes schedule to extractSections, fetches 60 JADE paragraphs using proposition keywords, and weights citing court hierarchy', async () => {
+  let capturedJadeMaxParagraphs = 0;
+  let capturedExtractSchedule: string | undefined;
+
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    const url = new URL(urlStr);
+
+    if (url.pathname === '/api/legislation/section') {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, string>;
+      if (body.act === 'Competition and Consumer Act 2010' && body.section === '18') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            text: 'A person must not, in trade or commerce, engage in conduct that is misleading or deceptive.',
+            source_url: 'https://www.legislation.gov.au/C2004A00109/latest/text',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, found: false }), { status: 404 });
+    }
+
+    if (url.pathname === '/v1/extract-sections') {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      capturedExtractSchedule = typeof body.schedule === 'string' ? body.schedule : undefined;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          sections: [{ section: '18', found: true, text: 'Misleading conduct prohibition.' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.pathname === '/api/citations/validate') {
+      const cit = url.searchParams.get('citation') || '';
+      if (cit === '[2007] HCA 22') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            jade_article_id: '77701',
+            case_name: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+            court: 'HCA',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (cit === '[2015] VSC 100') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            valid: true,
+            url: 'https://www.austlii.edu.au/au/cases/vic/VSC/2015/100.html',
+            case_name: 'Example Negatively Treated Case',
+            court: 'VSC',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+    }
+
+    if (url.pathname === '/api/jade/case/77701') {
+      capturedJadeMaxParagraphs = Number(url.searchParams.get('max_paragraphs') || '0');
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          article_id: '77701',
+          case_name: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+          court: 'HCA',
+          url: 'https://jade.io/article/77701',
+          paragraphs: [
+            { text: 'On 14 March 2001 the parties entered into a joint venture agreement concerning property in Burwood.' },
+            { text: 'To establish knowing assistance under the second limb, there must be a dishonest and fraudulent design on the part of the fiduciary.' },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.pathname === '/api/citations/citing-cases') {
+      const name = url.searchParams.get('caseName') || '';
+      if (name.includes('Farah')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            results: [
+              { court: 'FCAFC', citation: '[2018] FCAFC 10', treatment: 'applied' },
+              { court: 'NSWCA', citation: '[2019] NSWCA 20', treatment: 'followed' },
+              { court: 'VSC', citation: '[2020] VSC 30', treatment: 'doubted' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          results: [{ court: 'VSCA', citation: '[2021] VSCA 55', treatment: 'overruled' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const client = new AuslawApiClient({ baseUrl: 'http://127.0.0.1:9025', timeoutMs: 5000 }, fakeFetch);
+  const payload = makeSampleDiscoveryPayload();
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+      neutralCitation: '[2007] HCA 22',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+    {
+      caseName: 'Example Negatively Treated Case',
+      neutralCitation: '[2015] VSC 100',
+      courtLevel: 'VSC',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+  ];
+  payload.precedentLineage = [];
+  payload.causesOfAction = [
+    {
+      id: 'COA-001',
+      name: 'Misleading conduct',
+      category: 'statutory',
+      jurisdiction: 'cth',
+      elements: [
+        {
+          elementKey: 'ELM-001',
+          label: 'Statutory prohibition',
+          legalTest: 'Misleading or deceptive conduct in trade or commerce',
+          burdenOfProof: 'plaintiff',
+          standardOfProof: 'balance_of_probabilities',
+          requiredFactualPredicate: 'Representation in trade',
+          verifiedAuthorities: [
+            {
+              caseName: 'Australian Consumer Law',
+              citation: 'Competition and Consumer Act 2010 (Cth) Schedule 2, s 18',
+              citatorVerified: false,
+              judicialTreatment: 'unverified',
+              bindingStatus: 'unknown',
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  payload.statutoryOverlays = [
+    {
+      act: 'Competition and Consumer Act 2010 (Cth) Schedule 2',
+      jurisdiction: 'cth',
+      sections: ['Pt 2-1'],
+      effectOnNonStatutoryClaim: 'Statutory overlay.',
+    },
+  ];
+  payload.equitableBarsAndDefences = [
+    {
+      name: 'Laches',
+      category: 'equitable_bar',
+      appliesTo: ['Breach of fiduciary duty'],
+      elementsOrTest: 'Unreasonable delay.',
+      burdenOfProof: 'defendant',
+      keyAuthorities: ['Farah Constructions Pty Ltd v Say-Dee Pty Ltd', 'Unverified Fake Case [2024] HCA 999'],
+    },
+  ];
+
+  const result = await enrichAndQuarantineWithAuslaw({
+    payload,
+    targetJurisdiction: 'vic',
+    resolvedCitations: [],
+    sources: [],
+    auslawClient: client,
+    auslawReachable: true,
+    requestedExplicitly: true,
+    asAtDate: '2026-01-01',
+  });
+
+  // Statutory authority gets Statute (Cth), binding, followed
+  const statAuth = result.payload.causesOfAction[0].elements[0].verifiedAuthorities[0];
+  assert.equal(statAuth.courtLevel, 'Statute (Cth)');
+  assert.equal(statAuth.bindingStatus, 'binding');
+  assert.equal(statAuth.judicialTreatment, 'followed');
+  assert.equal(capturedExtractSchedule, 'Schedule 2');
+  assert.ok(result.adapterStatus.sectionsVerifiedAsAt >= 2);
+
+  // JADE fetched 60 paragraphs and selected the doctrinal principle paragraph instead of paragraph 1 facts
+  assert.equal(capturedJadeMaxParagraphs, 60);
+  assert.equal(result.payload.leadingAuthorities.length, 1);
+  assert.equal(result.payload.leadingAuthorities[0].judicialTreatment, 'applied');
+  assert.ok(
+    result.payload.leadingAuthorities[0].pinpointExcerpt?.includes('dishonest and fraudulent design')
+  );
+
+  // Unverified string scrubbed from equitableBarsAndDefences[].keyAuthorities
+  assert.deepEqual(result.payload.equitableBarsAndDefences[0].keyAuthorities, [
+    'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+  ]);
 });

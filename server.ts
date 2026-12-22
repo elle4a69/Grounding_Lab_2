@@ -358,6 +358,17 @@ async function startServer() {
         typeof body.jurisdiction === 'string' && body.jurisdiction.trim()
           ? body.jurisdiction.trim()
           : undefined;
+      const applicableJurisdictions = Array.isArray(body.applicableJurisdictions)
+        ? body.applicableJurisdictions
+            .map((j: unknown) => (typeof j === 'string' ? j.trim() : String(j || '').trim()))
+            .filter(Boolean)
+        : undefined;
+      const jurisdictionProfile =
+        body.jurisdictionProfile &&
+        typeof body.jurisdictionProfile === 'object' &&
+        !Array.isArray(body.jurisdictionProfile)
+          ? (body.jurisdictionProfile as Record<string, unknown>)
+          : undefined;
       const factSummary =
         typeof body.factSummary === 'string' && body.factSummary.trim()
           ? body.factSummary.trim()
@@ -406,6 +417,8 @@ async function startServer() {
       const { discovery, run } = await executeLegalDiscovery({
         question,
         jurisdiction,
+        applicableJurisdictions,
+        jurisdictionProfile,
         factSummary,
         claimType,
         asAtDate,

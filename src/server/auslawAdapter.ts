@@ -469,6 +469,8 @@ export class AuslawApiClient {
     title: string;
     as_at?: string;
     sections: string[];
+    schedule?: string;
+    proposition?: string;
     document_type?: string;
   }) {
     const inferredDocType = /\b(regulations?|rules)\b/i.test(params.title) ? 'regulation' : 'act';
@@ -485,6 +487,8 @@ export class AuslawApiClient {
       title: params.title,
       ...(params.as_at ? { as_at: params.as_at } : {}),
       sections: normalizedSections,
+      ...(params.schedule ? { schedule: params.schedule } : {}),
+      ...(params.proposition ? { proposition: params.proposition } : {}),
       document_type:
         params.document_type && params.document_type !== 'legislation'
           ? params.document_type

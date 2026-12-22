@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  LEGAL_DISCOVERY_RESPONSE_SCHEMA,
   LEGAL_ELEMENT_SCHEMA,
   buildCleanAuslawSearchQuery,
   buildLegalDiscoveryPromptSections,
@@ -108,4 +109,53 @@ test('LEGAL_ELEMENT_SCHEMA requires causationAndRemotenessTest and supports opti
   );
   assert.equal(normalized[0].candidateElementId, 'CAND-42');
   assert.equal(normalized[0].candidateDisposition, 'retained');
+});
+
+test('buildCleanAuslawSearchQuery strips prompt-engineering words from prose tokens', () => {
+  const q = 'Identify Australian equitable doctrines, remedies, and priorities for commercial lease dispute.';
+  const cleaned = buildCleanAuslawSearchQuery(q, 'Tenant alleges unconscionable conduct in Melbourne.', 'equity');
+  assert.ok(!/\b(?:identify|australian|equitable|doctrines|remedies|priorities)\b/i.test(cleaned));
+  assert.match(cleaned, /commercial/i);
+  assert.match(cleaned, /unconscionable/i);
+});
+
+test('buildLegalDiscoveryPromptSections enforces pillar purity, multi-jurisdiction context, and Australian accuracy guardrails', () => {
+  const commonLawSections = buildLegalDiscoveryPromptSections({
+    question: 'Breach of contract and negligent misstatement claim.',
+    claimType: 'common_law',
+    jurisdictionCode: 'vic',
+    jurisdictionDisplay: 'Victoria',
+    applicableJurisdictions: ['vic', 'cth'],
+    jurisdictionProfile: { governingLaw: 'Victoria', forum: 'Supreme Court of Victoria' },
+  }).join('\n');
+
+  assert.match(commonLawSections, /FORBID emitting category: "statutory"/i);
+  assert.match(commonLawSections, /Applicable Jurisdictions.*VIC, CTH/i);
+  assert.match(commonLawSections, /Supreme Court of Victoria/i);
+  assert.match(commonLawSections, /Astley v Austrust/i);
+  assert.match(commonLawSections, /Wardley/i);
+  assert.match(commonLawSections, /briginshaw_s140_2/i);
+
+  const equitySections = buildLegalDiscoveryPromptSections({
+    question: 'Rescission for fraudulent inducement and fiduciary breach.',
+    claimType: 'equity',
+    jurisdictionCode: 'nsw',
+    jurisdictionDisplay: 'New South Wales',
+  }).join('\n');
+  assert.match(equitySections, /equitable rescission ab initio/i);
+  assert.match(equitySections, /restitutio in integrum/i);
+
+  const statutorySections = buildLegalDiscoveryPromptSections({
+    question: 'Misleading conduct and director involvement.',
+    claimType: 'statutory',
+    jurisdictionCode: 'cth',
+    jurisdictionDisplay: 'Commonwealth',
+  }).join('\n');
+  assert.match(statutorySections, /primary & sibling prohibitions/i);
+  assert.match(statutorySections, /accessorial\/involved liability/i);
+
+  const eqProps = (LEGAL_DISCOVERY_RESPONSE_SCHEMA.properties as Record<string, { description?: string }>)
+    .equitableInterests;
+  assert.match(eqProps.description || '', /equitable rescission ab initio/i);
+  assert.match(eqProps.description || '', /restitutio in integrum/i);
 });

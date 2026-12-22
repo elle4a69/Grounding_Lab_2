@@ -449,7 +449,9 @@ export interface LegalDiscoveryPayload {
   // Strictly additive Australian Common Law, Equity & Statutory Discovery fields
   claimType?: LegalClaimType;
   resolvedJurisdiction?: AustralianJurisdictionCode;
+  applicableJurisdictions?: AustralianJurisdictionCode[];
   asAtDate?: string;
+  resolvedCitations?: ResolvedCitationRecord[];
   causesOfAction: CauseOfActionSpec[];
   equitableInterests: EquitableInterestSpec[];
   precedentLineage: PrecedentLineageEntry[];

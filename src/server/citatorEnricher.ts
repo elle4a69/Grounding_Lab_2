@@ -16,6 +16,7 @@ import type {
 import {
   coerceTrimmedString,
   computeAustralianBindingStatus,
+  detectCourtFromCitation,
 } from '../lib/courtHierarchy.ts';
 import { isGovAuDomain, isOfficialLegalDomain } from '../lib/aglc4Resolver.ts';
 import type { AuslawApiClient } from './auslawAdapter.ts';
@@ -95,11 +96,20 @@ export function selectSubstantiveParagraph(
     .map((t) => coerceTrimmedString(t).toLowerCase())
     .filter((t) => t.length >= 3);
   if (normalizedTerms.length > 0) {
-    const termMatch = substantive.find((para) => {
+    let bestPara: string | undefined;
+    let bestScore = 0;
+    for (const para of substantive) {
       const lower = para.toLowerCase();
-      return normalizedTerms.some((term) => lower.includes(term));
-    });
-    if (termMatch) return termMatch;
+      let score = 0;
+      for (const term of normalizedTerms) {
+        if (lower.includes(term)) score += 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestPara = para;
+      }
+    }
+    if (bestPara) return bestPara;
   }
 
   return substantive[0];
@@ -393,6 +403,8 @@ export interface CitatorCheckEvidence {
   citation: string;
   citatorVerified: boolean;
   judicialTreatment: JudicialTreatment;
+  kind?: 'case' | 'legislation';
+  jurisdiction?: string;
   verifiedUrl?: string;
   jadeArticleId?: string;
   pinpointExcerpt?: string;
@@ -644,17 +656,22 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     const citatorVerified = Boolean(citator?.citatorVerified);
     const verified = citatorVerified || Boolean(grounded.verifiedInSources && grounded.verifiedUrl);
 
-    const judicialTreatment: JudicialTreatment = citatorVerified
-      ? citator!.judicialTreatment
-      : verified
+    const judicialTreatment: JudicialTreatment =
+      citatorVerified && citator?.kind === 'legislation'
         ? 'followed'
-        : 'unverified';
+        : citatorVerified
+          ? citator!.judicialTreatment
+          : verified
+            ? 'followed'
+            : 'unverified';
 
     const hierarchy = computeAustralianBindingStatus({
       citation: citText,
       courtLevel: coerceTrimmedString(citator?.court) || courtHintText,
       targetJurisdiction,
       judicialTreatment,
+      kind: citator?.kind,
+      jurisdictionHint: citator?.jurisdiction,
     });
 
     const verifiedUrl = citator?.verifiedUrl || grounded.verifiedUrl;
@@ -797,13 +814,99 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     })
   );
 
+  // 4. Scrub unverified strings from equitableBarsAndDefences[].keyAuthorities
+  const verifiedAuthLabels = new Set<string>();
+  const registerVerifiedLabel = (cit?: string, name?: string) => {
+    const cNorm = normalizeCitationKey(cit || '');
+    const nNorm = normalizeCitationKey(name || '');
+    if (cNorm) verifiedAuthLabels.add(cNorm);
+    if (nNorm) verifiedAuthLabels.add(nNorm);
+  };
+  for (const a of cleanLeadingAuthorities) registerVerifiedLabel(a.neutralCitation, a.caseName);
+  for (const p of cleanPrecedentLineage) registerVerifiedLabel(p.citation, p.authority);
+  for (const c of cleanCausesOfAction) {
+    for (const el of c.elements || []) {
+      for (const a of el.verifiedAuthorities || []) registerVerifiedLabel(a.citation, a.caseName);
+    }
+  }
+  for (const eq of cleanEquitableInterests) {
+    for (const el of eq.elements || []) {
+      for (const a of el.verifiedAuthorities || []) registerVerifiedLabel(a.citation, a.caseName);
+    }
+  }
+  for (const [, ev] of citatorMap.entries()) {
+    if (ev.citatorVerified) registerVerifiedLabel(ev.citation, ev.caseName);
+  }
+
+  const isVerifiedBarAuthorityString = (rawAuth: string): boolean => {
+    const trimmed = coerceTrimmedString(rawAuth);
+    if (!trimmed) return false;
+    const norm = normalizeCitationKey(trimmed);
+    if (verifiedAuthLabels.has(norm)) return true;
+    for (const label of verifiedAuthLabels) {
+      if (label.length >= 6 && (norm.includes(label) || label.includes(norm))) {
+        return true;
+      }
+    }
+    const evalRes = evaluateAuthority(trimmed, trimmed, undefined);
+    return evalRes.verified;
+  };
+
+  const cleanEquitableBarsAndDefences = (payload.equitableBarsAndDefences || []).map((bar) => ({
+    ...bar,
+    keyAuthorities: (bar.keyAuthorities || []).filter((ka) => isVerifiedBarAuthorityString(ka)),
+  }));
+
+  // 5. Prune orphan leadingAuthorities unreferenced by any cause, equitable interest, precedent lineage, or defence
+  //    when negatively treated (overruled/doubted/distinguished) or unlinked (no verifiedUrl & no jadeArticleId)
+  const linkedCitationOrNameKeys = new Set<string>();
+  const addLinkedKey = (cit?: string, name?: string) => {
+    const cNorm = normalizeCitationKey(cit || '');
+    const nNorm = normalizeCitationKey(name || '');
+    if (cNorm) linkedCitationOrNameKeys.add(cNorm);
+    if (nNorm) linkedCitationOrNameKeys.add(nNorm);
+  };
+  for (const p of cleanPrecedentLineage) addLinkedKey(p.citation, p.authority);
+  for (const c of cleanCausesOfAction) {
+    for (const el of c.elements || []) {
+      for (const a of el.verifiedAuthorities || []) addLinkedKey(a.citation, a.caseName);
+    }
+  }
+  for (const eq of cleanEquitableInterests) {
+    for (const el of eq.elements || []) {
+      for (const a of el.verifiedAuthorities || []) addLinkedKey(a.citation, a.caseName);
+    }
+  }
+  for (const bar of cleanEquitableBarsAndDefences) {
+    for (const ka of bar.keyAuthorities || []) addLinkedKey(ka, ka);
+  }
+
+  const prunedLeadingAuthorities = cleanLeadingAuthorities.filter((auth) => {
+    const cNorm = normalizeCitationKey(auth.neutralCitation || '');
+    const nNorm = normalizeCitationKey(auth.caseName || '');
+    const isReferenced =
+      (cNorm && linkedCitationOrNameKeys.has(cNorm)) ||
+      (nNorm && linkedCitationOrNameKeys.has(nNorm)) ||
+      Array.from(linkedCitationOrNameKeys).some(
+        (k) => k.length >= 6 && ((cNorm && k.includes(cNorm)) || (nNorm && k.includes(nNorm)))
+      );
+    if (isReferenced) return true;
+    const isNegativelyTreated =
+      auth.judicialTreatment === 'overruled' ||
+      auth.judicialTreatment === 'doubted' ||
+      auth.judicialTreatment === 'distinguished';
+    const isUnlinked = !auth.verifiedUrl && !auth.jadeArticleId;
+    return !(isNegativelyTreated || isUnlinked);
+  });
+
   return {
     payload: {
       ...payload,
-      leadingAuthorities: cleanLeadingAuthorities,
+      leadingAuthorities: prunedLeadingAuthorities,
       precedentLineage: cleanPrecedentLineage,
       causesOfAction: cleanCausesOfAction,
       equitableInterests: cleanEquitableInterests,
+      equitableBarsAndDefences: cleanEquitableBarsAndDefences,
       quarantinedCitations: quarantined,
       coverageGaps: Array.from(gapLines),
     },
@@ -854,22 +957,32 @@ export async function enrichAndQuarantineWithAuslaw(params: {
   let sectionsVerifiedAsAt = 0;
 
   if (auslawClient && auslawReachable) {
-    // Collect unique citations + optional caseName & pinpoint across all authority containers
+    // Collect unique citations + optional caseName, pinpoint, & doctrinal proposition across all authority containers
     const uniqueTargets = new Map<
       string,
-      { citation: string; caseName?: string; pinpoint?: string }
+      { citation: string; caseName?: string; pinpoint?: string; proposition?: string }
     >();
 
-    const addTarget = (citation?: string, caseName?: string, pinpoint?: string) => {
+    const addTarget = (
+      citation?: string,
+      caseName?: string,
+      pinpoint?: string,
+      proposition?: string
+    ) => {
       const citText = coerceTrimmedString(citation);
       const norm = normalizeCitationKey(citText);
       if (!norm) return;
-      if (!uniqueTargets.has(norm)) {
+      const propText = coerceTrimmedString(proposition) || undefined;
+      const existing = uniqueTargets.get(norm);
+      if (!existing) {
         uniqueTargets.set(norm, {
           citation: citText,
           caseName: coerceTrimmedString(caseName) || undefined,
           pinpoint: coerceTrimmedString(pinpoint) || undefined,
+          proposition: propText,
         });
+      } else if (!existing.proposition && propText) {
+        existing.proposition = propText;
       }
     };
 
@@ -877,19 +990,21 @@ export async function enrichAndQuarantineWithAuslaw(params: {
       addTarget(a.neutralCitation, a.caseName);
     }
     for (const p of payload.precedentLineage || []) {
-      addTarget(p.citation, p.authority, p.pinpointParagraph);
+      addTarget(p.citation, p.authority, p.pinpointParagraph, p.proposition);
     }
     for (const c of payload.causesOfAction || []) {
       for (const el of c.elements || []) {
+        const elemProp = [el.label, el.legalTest].filter(Boolean).join(' ');
         for (const a of el.verifiedAuthorities || []) {
-          addTarget(a.citation, a.caseName, a.pinpointParagraph);
+          addTarget(a.citation, a.caseName, a.pinpointParagraph, elemProp);
         }
       }
     }
     for (const eq of payload.equitableInterests || []) {
       for (const el of eq.elements || []) {
+        const elemProp = [el.label, el.legalTest].filter(Boolean).join(' ');
         for (const a of el.verifiedAuthorities || []) {
-          addTarget(a.citation, a.caseName, a.pinpointParagraph);
+          addTarget(a.citation, a.caseName, a.pinpointParagraph, elemProp);
         }
       }
     }
@@ -941,7 +1056,12 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                 if (rawText) {
                   isVerified = true;
                   pinpointExcerpt = rawText.slice(0, 420);
-                  const respUrl = coerceTrimmedString(secRes.data.canonical_url || secRes.data.url);
+                  const respUrl = coerceTrimmedString(
+                    secRes.data.source_url ||
+                      secRes.data.document_url ||
+                      secRes.data.canonical_url ||
+                      secRes.data.url
+                  );
                   if (respUrl && isGovAuDomainFromUrl(respUrl)) {
                     verifiedUrl = respUrl;
                   }
@@ -953,6 +1073,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                 jurisdiction: statutoryTarget.jurisdiction,
                 title: statutoryTarget.act,
                 ...(asAtDate ? { as_at: asAtDate } : {}),
+                ...(statutoryTarget.schedule ? { schedule: statutoryTarget.schedule } : {}),
                 sections: [],
                 document_type: docType,
               });
@@ -972,6 +1093,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
 
             if (isVerified) {
               citationsVerified += 1;
+              sectionsVerifiedAsAt += 1;
               if (!verifiedUrl) {
                 const groundedStatute = matchGroundedSourceEvidence(
                   target.citation,
@@ -989,6 +1111,8 @@ export async function enrichAndQuarantineWithAuslaw(params: {
               citation: target.citation,
               citatorVerified: isVerified,
               judicialTreatment: isVerified ? 'followed' : 'unverified',
+              kind: 'legislation',
+              jurisdiction: statutoryTarget.jurisdiction,
               verifiedUrl: verifiedUrl || undefined,
               pinpointExcerpt,
               caseName: target.caseName || statutoryTarget.act,
@@ -1128,7 +1252,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
               const jadeRes = await auslawClient.getJadeCase(
                 jadeArticleId,
                 pinpointNum ? Math.max(1, pinpointNum - 1) : 1,
-                pinpointNum ? 5 : 15
+                pinpointNum ? 5 : 60
               );
               if (jadeRes.ok && jadeRes.data) {
                 const jd = jadeRes.data;
@@ -1157,8 +1281,22 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                     treatmentSignals.push(jd.authority_currency);
                   }
                   if (Array.isArray(jd.paragraphs) && jd.paragraphs.length > 0) {
+                    const partyTokenSet = new Set(
+                      extractDistinctivePartyTokens(target.caseName).map((t) => t.toLowerCase())
+                    );
+                    const doctrineTerms = coerceTrimmedString(target.proposition)
+                      .toLowerCase()
+                      .replace(/[^a-z0-9\s]/g, ' ')
+                      .split(/\s+/)
+                      .filter(
+                        (tok) =>
+                          tok.length >= 4 &&
+                          !partyTokenSet.has(tok) &&
+                          !GENERIC_PARTY_TOKENS.has(tok) &&
+                          !['must', 'establish', 'where', 'with', 'that', 'this', 'from', 'into', 'under'].includes(tok)
+                      );
                     const keyTerms = [
-                      ...extractDistinctivePartyTokens(target.caseName),
+                      ...doctrineTerms.slice(0, 12),
                       ...(target.pinpoint ? [target.pinpoint] : []),
                     ];
                     const selected = selectSubstantiveParagraph(jd.paragraphs, keyTerms);
@@ -1171,6 +1309,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
             }
           }
 
+          let perCaseTreatmentOverride: JudicialTreatment | undefined;
           if (isVerified) {
             citationsVerified += 1;
 
@@ -1182,13 +1321,69 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                 const list =
                   (Array.isArray(citingRes.data.results) ? citingRes.data.results : null) ||
                   (Array.isArray(citingRes.data.citing_cases) ? citingRes.data.citing_cases : []);
+                const targetCourtInfo = detectCourtFromCitation(target.citation, court);
+                const targetRank =
+                  targetCourtInfo.courtCode !== 'UNKNOWN'
+                    ? computeAustralianBindingStatus({
+                        citation: target.citation,
+                        courtLevel: court,
+                        targetJurisdiction,
+                      }).hierarchyRank
+                    : 99;
+
+                let positiveCount = 0;
+                let appliedCount = 0;
+                const equalOrSuperiorNegative: JudicialTreatment[] = [];
+
                 for (const item of list.slice(0, 12)) {
                   const rec = item as Record<string, unknown>;
-                  if (typeof rec.treatment === 'string') treatmentSignals.push(rec.treatment);
-                  if (typeof rec.judicial_treatment === 'string') {
-                    treatmentSignals.push(rec.judicial_treatment);
+                  const itemSignals = [
+                    typeof rec.treatment === 'string' ? rec.treatment : undefined,
+                    typeof rec.judicial_treatment === 'string' ? rec.judicial_treatment : undefined,
+                    typeof rec.signal === 'string' ? rec.signal : undefined,
+                  ].filter((s): s is string => Boolean(s));
+                  if (itemSignals.length === 0) continue;
+
+                  const itemTreatment = inferJudicialTreatment(itemSignals);
+                  const citingCit = coerceTrimmedString(
+                    rec.citation || rec.neutral_citation || rec.neutralCitation
+                  );
+                  const citingCourt = coerceTrimmedString(rec.court);
+                  const citingInfo = detectCourtFromCitation(citingCit, citingCourt);
+                  const citingRank =
+                    citingInfo.courtCode !== 'UNKNOWN'
+                      ? computeAustralianBindingStatus({
+                          citation: citingCit,
+                          courtLevel: citingCourt,
+                          targetJurisdiction,
+                        }).hierarchyRank
+                      : 99;
+
+                  const isStrictlyLowerCourt =
+                    targetRank !== 99 && citingRank !== 99 && citingRank > targetRank;
+
+                  if (itemTreatment === 'overruled' || itemTreatment === 'doubted') {
+                    if (!isStrictlyLowerCourt) {
+                      equalOrSuperiorNegative.push(itemTreatment);
+                    }
+                  } else if (itemTreatment === 'applied') {
+                    positiveCount += 1;
+                    appliedCount += 1;
+                  } else if (itemTreatment === 'followed') {
+                    positiveCount += 1;
                   }
-                  if (typeof rec.signal === 'string') treatmentSignals.push(rec.signal);
+
+                  if (!isStrictlyLowerCourt) {
+                    treatmentSignals.push(...itemSignals);
+                  }
+                }
+
+                if (equalOrSuperiorNegative.includes('overruled')) {
+                  perCaseTreatmentOverride = 'overruled';
+                } else if (equalOrSuperiorNegative.includes('doubted')) {
+                  perCaseTreatmentOverride = 'doubted';
+                } else if (positiveCount > 0) {
+                  perCaseTreatmentOverride = appliedCount > 0 ? 'applied' : 'followed';
                 }
               }
             }
@@ -1220,7 +1415,10 @@ export async function enrichAndQuarantineWithAuslaw(params: {
           citatorMap.set(citKey, {
             citation: target.citation,
             citatorVerified: isVerified,
-            judicialTreatment: isVerified ? inferJudicialTreatment(treatmentSignals) : 'unverified',
+            judicialTreatment: isVerified
+              ? perCaseTreatmentOverride || inferJudicialTreatment(treatmentSignals)
+              : 'unverified',
+            kind: 'case',
             verifiedUrl: verifiedUrl || undefined,
             jadeArticleId,
             pinpointExcerpt,
@@ -1248,8 +1446,17 @@ export async function enrichAndQuarantineWithAuslaw(params: {
           }
           try {
             const ovJur = String(ov.jurisdiction || targetJurisdiction).toLowerCase();
-            const cleanAct = ov.act
+            const parsedOvTarget = parseStatutoryAuthorityTarget(ov.act, undefined, ovJur);
+            const scheduleMatch =
+              parsedOvTarget?.schedule ||
+              ov.act.match(/\b(?:Schedule|Sch)\.?\s*(\d+[A-Za-z]?)\b/i)?.[0]?.replace(/^Sch\.?\s*/i, 'Schedule ') ||
+              ov.sections
+                .map((s) => coerceTrimmedString(s).match(/\b(?:Schedule|Sch)\.?\s*(\d+[A-Za-z]?)\b/i)?.[1])
+                .find(Boolean)
+                ?.replace(/^(.+)$/, 'Schedule $1');
+            const cleanAct = (parsedOvTarget?.act || ov.act)
               .replace(/\s*\((?:Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\)\s*$/i, '')
+              .replace(/\s*,?\s*\b(?:Schedule|Sch)\.?\s*\d+[A-Za-z]?\b/i, '')
               .trim();
             const normalizedSections = ov.sections
               .slice(0, 5)
@@ -1266,6 +1473,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
               const secRes = await auslawClient.getLegislationSection({
                 act: cleanAct,
                 section: sec,
+                ...(scheduleMatch ? { schedule: scheduleMatch } : {}),
                 jurisdiction: ovJur,
                 as_at: asAtDate,
               });
@@ -1290,6 +1498,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                   jurisdiction: ovJur,
                   title: cleanAct,
                   as_at: asAtDate,
+                  ...(scheduleMatch ? { schedule: scheduleMatch } : {}),
                   sections: validContainerIds,
                   document_type: docType,
                 });

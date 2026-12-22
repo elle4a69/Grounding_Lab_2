@@ -28,6 +28,23 @@ export const JURISDICTION_LABELS: Record<AustralianJurisdictionCode, string> = {
   nt: 'Northern Territory',
 };
 
+export const STATUTE_JURISDICTION_LABELS: Record<AustralianJurisdictionCode, string> = {
+  cth: 'Cth',
+  nsw: 'NSW',
+  vic: 'Vic',
+  qld: 'Qld',
+  wa: 'WA',
+  sa: 'SA',
+  tas: 'Tas',
+  act: 'ACT',
+  nt: 'NT',
+};
+
+export function formatStatuteJurisdictionLabel(jurisdiction?: string): string {
+  const code = normalizeAustralianJurisdiction(jurisdiction);
+  return STATUTE_JURISDICTION_LABELS[code] || code.toUpperCase();
+}
+
 /**
  * Safely coerces an arbitrary (possibly LLM-extracted) value to a trimmed string
  * without throwing TypeError on arrays, numbers, objects, null, or undefined.
@@ -310,7 +327,22 @@ export function computeAustralianBindingStatus(params: {
   courtLevel?: string;
   targetJurisdiction: AustralianJurisdictionCode | string;
   judicialTreatment?: JudicialTreatment;
+  kind?: 'case' | 'legislation';
+  jurisdictionHint?: string;
 }): BindingHierarchyResult {
+  if (params.kind === 'legislation') {
+    const jurLabel = formatStatuteJurisdictionLabel(
+      params.jurisdictionHint || params.targetJurisdiction
+    );
+    return {
+      bindingStatus: 'binding',
+      normalizedCourtLevel: `Statute (${jurLabel})`,
+      courtCode: 'STATUTE',
+      hierarchyRank: 0,
+      rationale: `Enacted ${jurLabel} legislation is binding statutory law.`,
+    };
+  }
+
   const target = normalizeAustralianJurisdiction(params.targetJurisdiction);
   const detected = detectCourtFromCitation(params.citation, params.courtLevel);
 
