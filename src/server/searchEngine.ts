@@ -3356,26 +3356,40 @@ export function buildCleanAuslawSearchQuery(
     cueMatches.push(j);
   }
 
-  const tokenSource = primary.length >= 12 ? primary : `${primary} ${secondary}`.trim();
-  const rawTokens = tokenSource
-    .replace(/[,;:.!?()/"']/g, ' ')
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
+  const tokenize = (text: string): string[] =>
+    text
+      .replace(/[,;:.!?()/"']/g, ' ')
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2 && !AUSLAW_SEARCH_STOPWORDS.has(t.toLowerCase()));
+
+  const primaryTokens = tokenize(primary);
+  const secondaryTokens = tokenize(secondary);
 
   const selected: string[] = [];
   const seen = new Set<string>();
-  const addToken = (tok: string) => {
+  const addToken = (tok: string): boolean => {
     const key = tok.toLowerCase();
-    if (!key || seen.has(key)) return;
+    if (!key || seen.has(key)) return false;
     seen.add(key);
     selected.push(tok);
+    return true;
   };
 
-  for (const tok of rawTokens) {
-    if (AUSLAW_SEARCH_STOPWORDS.has(tok.toLowerCase())) continue;
-    addToken(tok);
-    if (selected.length >= 14) break;
+  let primaryCount = 0;
+  for (const tok of primaryTokens) {
+    if (addToken(tok)) {
+      primaryCount += 1;
+      if (primaryCount >= 8) break;
+    }
+  }
+
+  let secondaryCount = 0;
+  for (const tok of secondaryTokens) {
+    if (addToken(tok)) {
+      secondaryCount += 1;
+      if (secondaryCount >= 9) break;
+    }
   }
 
   for (const cue of cueMatches) {

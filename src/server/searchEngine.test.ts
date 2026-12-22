@@ -29,6 +29,20 @@ test('buildCleanAuslawSearchQuery strips prompt boilerplate and extracts concise
   assert.ok(cleaned.length <= 180);
 });
 
+test('buildCleanAuslawSearchQuery always includes factSummary keywords even when question is >= 12 chars', () => {
+  const genericQuestion = 'Identify common law causes of action and defences available to the plaintiff.';
+  const factSummary =
+    'Subcontractor suffered pure economic loss from negligent geotechnical report causing foundation cracking in Brisbane.';
+
+  const cleaned = buildCleanAuslawSearchQuery(genericQuestion, factSummary, 'common_law');
+
+  assert.ok(genericQuestion.length >= 12);
+  assert.match(cleaned, /Subcontractor/i);
+  assert.match(cleaned, /economic/i);
+  assert.match(cleaned, /geotechnical/i);
+  assert.ok(cleaned.length <= 180);
+});
+
 test('buildLegalDiscoveryPromptSections is neutral across all 9 Australian jurisdictions without hardcoded case/statute priming', () => {
   const jurisdictions: AustralianJurisdictionCode[] = [
     'cth',
