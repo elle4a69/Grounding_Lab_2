@@ -652,6 +652,8 @@ async function runStructuredExtractionStage(params: {
       .join('\n')}`,
   ];
 
+  const stage2aThinkingConfig = resolveThinkingConfig(params.model, 'LOW');
+
   const buildStructRequest = (promptText: string, systemInstruction: string) => ({
     model: params.model,
     contents: promptText,
@@ -659,7 +661,8 @@ async function runStructuredExtractionStage(params: {
       systemInstruction,
       responseMimeType: 'application/json',
       responseSchema: normalizedUserSchema,
-      maxOutputTokens: 16384,
+      maxOutputTokens: 65536,
+      ...(stage2aThinkingConfig ? { thinkingConfig: stage2aThinkingConfig } : {}),
       ...(typeof params.config.seed === 'number' ? { seed: params.config.seed } : {}),
     },
   });

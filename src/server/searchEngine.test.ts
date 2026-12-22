@@ -17,11 +17,12 @@ import {
   stripAuslawLeadsForSearchRetry,
 } from './searchEngine.ts';
 import { mergeSearchRunConfig } from '../lib/defaults.ts';
+import { ThinkingLevel, type GoogleGenAI } from '@google/genai';
 import {
   generateContentWithTimeout,
   resolveGeminiRequestTimeoutMs,
+  resolveThinkingConfig,
 } from './gemini.ts';
-import type { GoogleGenAI } from '@google/genai';
 import type { AustralianJurisdictionCode } from '../types/search.ts';
 
 test('buildCleanAuslawSearchQuery strips prompt boilerplate and extracts concise legal/factual + statute/jurisdiction cues', () => {
@@ -615,4 +616,19 @@ test('collectCitationEligibleStrings omits coverageGaps, quarantinedCitations, a
   assert.ok(!joined.includes('[2099] HCA 999'));
   assert.ok(!joined.includes('[2098] NSWCA 888'));
   assert.ok(!joined.includes('[2097] VSC 777'));
+});
+
+test('resolveThinkingConfig supports LOW for gemini-4-hydrogen and all supported analysis models', () => {
+  const models = [
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-3.1-flash-lite',
+  ] as const;
+
+  for (const model of models) {
+    assert.deepEqual(resolveThinkingConfig(model, 'LOW'), {
+      thinkingLevel: ThinkingLevel.LOW,
+    });
+  }
 });
