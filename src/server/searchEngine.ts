@@ -652,7 +652,7 @@ async function runStructuredExtractionStage(params: {
       .join('\n')}`,
   ];
 
-  const stage2aThinkingConfig = resolveThinkingConfig(params.model, 'LOW');
+  const stage2aThinkingConfig = resolveThinkingConfig(params.model, 'MEDIUM');
 
   const buildStructRequest = (promptText: string, systemInstruction: string) => ({
     model: params.model,
@@ -3756,11 +3756,11 @@ export function buildLegalDiscoveryPromptSections(params: {
     ...(factSummary ? [`Fact Summary / Pre-Verified Chronology Context:\n${factSummary}`] : []),
     ...(auslawEvidenceNote ? [auslawEvidenceNote] : []),
     `Extract strictly grounded Australian legal doctrine covering only the claims, doctrines, and statutes raised by the facts across all 9 Australian jurisdictions (cth, nsw, vic, qld, wa, sa, tas, act, nt) and all relevant practice areas:
-1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (2-4 elements per cause where supported: elementKey, label, legalTest, burdenOfProof, standardOfProof, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]). Each element's verifiedAuthorities[] must contain ONLY authorities directly supporting that specific cause of action and element doctrine (NEVER pad unrelated doctrines with authorities from other causes or pillars).
-2. Equitable Interests & Doctrines (equitableInterests[]): where raised by the facts, personal/proprietary/hybrid interests (including equitable rescission ab initio with restitutio in integrum and pecuniary adjustments, equitable estoppel, fiduciary/accessorial claims, unconscionable dealing, and constructive/resulting trusts or liens), ELM-### elements, thresholdRequirements[], and priorityAndNoticeRules.
+1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (2-4 elements per cause where supported: elementKey, label, legalTest, burdenOfProof, standardOfProof, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]). Each element's verifiedAuthorities[] must contain ONLY authorities directly supporting that specific cause of action and element doctrine (NEVER pad unrelated doctrines with authorities from other causes or pillars). Whenever officer or director conduct is raised by the facts, explicitly extract statutory accessorial / officer involvement liability alongside primary corporate contraventions.
+2. Equitable Interests & Doctrines (equitableInterests[]): where raised by the facts, personal/proprietary/hybrid interests (including equitable rescission ab initio with restitutio in integrum, affirmation/election bars, and pecuniary adjustments, equitable estoppel, fiduciary/accessorial claims, unconscionable dealing, and constructive/resulting trusts or liens), ELM-### elements, thresholdRequirements[], and priorityAndNoticeRules.
 3. Precedent Lineage (precedentLineage[]): foundational authorities through High Court of Australia reception, binding intermediate appellate authority, and statutory modification relevant to the matter.
-4. Jurisdictional Divergences (jurisdictionalDivergences[]): contrast governing Australian doctrine with materially divergent UK/US or interstate/territory rules engaged by the claim family. NEVER present rejected overseas doctrine as binding Australian law.
-5. Equitable Bars & Defences (equitableBarsAndDefences[]): applicable equitable bars, common-law defences, and statutory defences raised by the facts (e.g. laches, acquiescence, unclean hands, affirmation/election, change of position, bona fide purchaser for value without notice, hardship, contributory negligence, proportionate liability, illegality, limitation bars, or contractual/statutory exclusions).
+4. Jurisdictional Divergences (jurisdictionalDivergences[]): contrast governing Australian doctrine with materially divergent UK/US or interstate/territory rules engaged by the claim family (including, whenever statutory misleading, consumer, or commercial prohibitions are raised, statutory strict-liability vs fault-based or scienter UK/US divergences). NEVER present rejected overseas doctrine as binding Australian law.
+5. Equitable Bars & Defences (equitableBarsAndDefences[]): applicable equitable bars, common-law defences, and statutory defences raised by the facts (e.g. laches, acquiescence, unclean hands, affirmation/election, change of position, bona fide purchaser for value without notice, hardship, contributory negligence, proportionate liability, illegality, limitation bars, or contractual disclaimer, entire-agreement, non-reliance, and exclusion clauses—explicitly analysing their legal interaction with statutory prohibitions vs common-law/equitable claims; and whenever rescission is raised, explicitly evaluate equitable rescission bars including affirmation via continued performance/use, impossibility of restitutio in integrum, and pecuniary adjustments for installation/retrofit/use).
 6. Remedies & Priorities (remediesAndPriorities[]): personal vs proprietary remedies, election requirements, double-recovery bars, and statutory/register priorities where relevant. When factSummary contains quantitative financial, tax, debt, withheld-milestone, or interest figures, populate quantifiedLedgerApplication: for monetary remedies reconcile the exact principal, offset/withheld, GST/tax, and interest sums from factSummary; for non-monetary remedies (e.g., declarations, injunctions, rescission), state their interaction with the principal/restitution sums or "Not applicable — non-monetary relief" rather than fabricating dollar amounts.
 7. Statutory Overlays (statutoryOverlays[]) & Legislation (legislation[], statutoryLineage[]): applicable Commonwealth, State, or Territory statutes modifying or interacting with claims raised by the facts. Pure common-law/equity claims do NOT require statutoryLineage[].
 8. Limitation Periods (limitationPeriods[] + limitationPeriodDetails[]): jurisdiction-specific statutory limitation periods, equitable laches / statutory-analogy rules, accrual triggers, and fraud/concealment postponement.
@@ -4729,7 +4729,8 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
   });
 
   // Attach resolvedCitations inside discovery (structuredData) as well as top-level envelope
-  verifiedDiscovery.resolvedCitations = run.resolvedCitations || [];
+  verifiedDiscovery.resolvedCitations =
+    verifiedDiscovery.resolvedCitations || run.resolvedCitations || [];
 
   // Deterministic post-quarantine prose & resolvedCitations sanitizer
   const sanitizedDiscovery = sanitizeQuarantinedAuthoritiesFromPayload(

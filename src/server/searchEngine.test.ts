@@ -630,5 +630,24 @@ test('resolveThinkingConfig supports LOW for gemini-4-hydrogen and all supported
     assert.deepEqual(resolveThinkingConfig(model, 'LOW'), {
       thinkingLevel: ThinkingLevel.LOW,
     });
+    assert.deepEqual(resolveThinkingConfig(model, 'MEDIUM'), {
+      thinkingLevel: ThinkingLevel.MEDIUM,
+    });
   }
+});
+
+test('buildLegalDiscoveryPromptSections requires disclaimers/exclusion clauses, rescission bars, officer accessorial liability, and strict-liability vs fault-based divergences', () => {
+  const sections = buildLegalDiscoveryPromptSections({
+    question: 'Misleading conduct, contractual disclaimer, rescission, and director involvement.',
+    claimType: 'mixed',
+    jurisdictionCode: 'nsw',
+    jurisdictionDisplay: 'New South Wales',
+  }).join('\n');
+
+  assert.match(sections, /contractual disclaimer, entire-agreement, non-reliance, and exclusion clauses/i);
+  assert.match(sections, /affirmation via continued performance\/use/i);
+  assert.match(sections, /impossibility of restitutio in integrum/i);
+  assert.match(sections, /pecuniary adjustments for installation\/retrofit\/use/i);
+  assert.match(sections, /statutory accessorial \/ officer involvement liability/i);
+  assert.match(sections, /statutory strict-liability vs fault-based or scienter UK\/US divergences/i);
 });

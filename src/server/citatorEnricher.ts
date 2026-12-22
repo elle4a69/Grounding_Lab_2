@@ -1323,8 +1323,53 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     return !(isNegativelyTreated || isUnlinked);
   });
 
+  const sourceResolvedCitations = Array.isArray(payload.resolvedCitations)
+    ? payload.resolvedCitations
+    : resolvedCitations;
+  const reconciledResolvedCitations = sourceResolvedCitations
+    .map((rc) => {
+      const rawKey = normalizeCitationKey(rc.raw || '');
+      const normKey = normalizeCitationKey(rc.normalized || '');
+      const hintKey = normalizeCitationKey(rc.precedingCaseHint || '');
+      const ev =
+        (normKey && !isPlaceholderOrBareYearCitation(rc.normalized || '')
+          ? citatorMap.get(normKey)
+          : undefined) ||
+        (rawKey && !isPlaceholderOrBareYearCitation(rc.raw || '')
+          ? citatorMap.get(rawKey)
+          : undefined) ||
+        (normKey && hintKey ? citatorMap.get(`${normKey}::${hintKey}`) : undefined) ||
+        (rawKey && hintKey ? citatorMap.get(`${rawKey}::${hintKey}`) : undefined);
+
+      if (ev && ev.citatorVerified === true && ev.verifiedUrl) {
+        let hostname = rc.source?.domain || '';
+        try {
+          hostname = new URL(ev.verifiedUrl).hostname;
+        } catch {
+          // keep existing domain fallback
+        }
+        return {
+          ...rc,
+          resolved: true,
+          citatorVerified: true,
+          isOfficialDomain: true,
+          source: {
+            ...(rc.source || {
+              index: 0,
+              title: ev.caseName || rc.normalized,
+              domain: hostname,
+            }),
+            uri: ev.verifiedUrl,
+          },
+        };
+      }
+      return rc;
+    })
+    .filter((rc) => Boolean(rc.resolved || rc.citatorVerified));
+
   const sanitizedPayload = sanitizeQuarantinedAuthoritiesFromPayload({
     ...payload,
+    resolvedCitations: reconciledResolvedCitations,
     leadingAuthorities: prunedLeadingAuthorities,
     precedentLineage: cleanPrecedentLineage,
     causesOfAction: cleanCausesOfAction,
@@ -1373,7 +1418,6 @@ export function sanitizeQuarantinedAuthoritiesFromPayload(
   epistemic?: EpistemicReport
 ): LegalDiscoveryPayload {
   const quarantinedList = payload.quarantinedCitations || [];
-  if (quarantinedList.length === 0) return payload;
 
   const survivingKeys = new Set<string>();
   const registerSurviving = (cit?: string, name?: string) => {
@@ -1409,7 +1453,15 @@ export function sanitizeQuarantinedAuthoritiesFromPayload(
     return !(cKey && survivingKeys.has(cKey)) && !(nKey && survivingKeys.has(nKey));
   });
 
-  if (genuineQuarantined.length === 0) return payload;
+  if (genuineQuarantined.length === 0) {
+    if (!Array.isArray(payload.resolvedCitations)) return payload;
+    return {
+      ...payload,
+      resolvedCitations: payload.resolvedCitations.filter((rc) =>
+        Boolean(rc.resolved || rc.citatorVerified)
+      ),
+    };
+  }
 
   const quarantinedCitKeys = new Set<string>();
   const quarantinedNameKeys = new Set<string>();
@@ -1498,6 +1550,7 @@ export function sanitizeQuarantinedAuthoritiesFromPayload(
 
   const scrubbedResolvedCitations = Array.isArray(payload.resolvedCitations)
     ? payload.resolvedCitations.filter((rc) => {
+        if (!rc.resolved && !rc.citatorVerified) return false;
         const rawKey = normalizeCitationKey(rc.raw || '');
         const normKey = normalizeCitationKey(rc.normalized || '');
         const hintKey = normalizeCitationKey(rc.precedingCaseHint || '');
@@ -2453,6 +2506,8 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                     typeof rec.treatment === 'string' ? rec.treatment : undefined,
                     typeof rec.judicial_treatment === 'string' ? rec.judicial_treatment : undefined,
                     typeof rec.signal === 'string' ? rec.signal : undefined,
+                    typeof rec.polarity === 'string' ? rec.polarity : undefined,
+                    typeof rec.treatment_label === 'string' ? rec.treatment_label : undefined,
                   ].filter((s): s is string => Boolean(s));
                   if (itemSignals.length === 0) continue;
 
@@ -2494,7 +2549,7 @@ export async function enrichAndQuarantineWithAuslaw(params: {
                   perCaseTreatmentOverride = 'overruled';
                 } else if (equalOrSuperiorNegative.includes('doubted')) {
                   perCaseTreatmentOverride = 'doubted';
-                } else if (positiveCount > 0) {
+                } else if (positiveCount > 0 || list.length > 0) {
                   perCaseTreatmentOverride = appliedCount > 0 ? 'applied' : 'followed';
                 }
               }
@@ -2524,15 +2579,19 @@ export async function enrichAndQuarantineWithAuslaw(params: {
             }
           }
 
+          const inferredTreatment = inferJudicialTreatment(treatmentSignals);
+          const resolvedTreatment: JudicialTreatment = isVerified
+            ? perCaseTreatmentOverride ||
+              (inferredTreatment === 'unverified' && verifiedUrl ? 'followed' : inferredTreatment)
+            : 'unverified';
+
           const evidence: CitatorCheckEvidence = {
             citation: target.citation,
             canonicalCitation,
             ...(citationCorrected ? { citationCorrected: true } : {}),
             jadeDoctrinalText,
             citatorVerified: isVerified,
-            judicialTreatment: isVerified
-              ? perCaseTreatmentOverride || inferJudicialTreatment(treatmentSignals)
-              : 'unverified',
+            judicialTreatment: resolvedTreatment,
             kind: 'case',
             verifiedUrl: verifiedUrl || undefined,
             jadeArticleId,

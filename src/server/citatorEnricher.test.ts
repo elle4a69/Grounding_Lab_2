@@ -2105,3 +2105,173 @@ test('enrichAndQuarantineWithAuslaw Step 4 recovers wrong-page reported citation
     enriched.payload.quarantinedCitations.some((q) => q.caseName === 'Wrong Party v Someone')
   );
 });
+
+test('enrichAndQuarantineWithAuslaw never leaves judicialTreatment as unverified on citator-verified cases', async () => {
+  const mockFetch = async (input: string | URL | Request): Promise<Response> => {
+    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(rawUrl);
+
+    if (url.pathname === '/api/citations/search') {
+      const cit = url.searchParams.get('citation') || '';
+      if (/\[2007\] HCA 22/i.test(cit)) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                case_name: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+                neutral_citation: '[2007] HCA 22',
+                court: 'HCA',
+                year: 2007,
+                article_id: 67123,
+                url: 'https://jade.io/article/67123',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (/\[2010\] HCA 12/i.test(cit)) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                case_name: 'Miller & Associates Insurance Broking Pty Ltd v BMW Australia Finance Ltd',
+                neutral_citation: '[2010] HCA 12',
+                court: 'HCA',
+                year: 2010,
+                article_id: 149001,
+                url: 'https://jade.io/article/149001',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ results: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    if (url.pathname === '/api/citations/citing-cases') {
+      const caseName = url.searchParams.get('case_name') || '';
+      if (/Farah/i.test(caseName)) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            results: [
+              {
+                title: 'Subsequent Case [2015] NSWCA 10',
+                citation: '[2015] NSWCA 10',
+                court: 'NSWCA',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, results: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const client = new AuslawApiClient({ baseUrl: 'http://127.0.0.1:9025', timeoutMs: 5000 }, mockFetch);
+
+  const payload = makeSampleDiscoveryPayload();
+  payload.leadingAuthorities = [
+    {
+      caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+      neutralCitation: '[2007] HCA 22',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+    {
+      caseName: 'Miller & Associates Insurance Broking Pty Ltd v BMW Australia Finance Ltd',
+      neutralCitation: '[2010] HCA 12',
+      courtLevel: 'HCA',
+      bindingStatus: 'unknown',
+      verifiedInSources: false,
+      officialDomainVerified: false,
+    },
+  ];
+  payload.precedentLineage = [];
+  payload.equitableInterests = [];
+  payload.equitableBarsAndDefences = [];
+
+  const enriched = await enrichAndQuarantineWithAuslaw({
+    payload,
+    targetJurisdiction: 'nsw',
+    resolvedCitations: [],
+    sources: [],
+    auslawClient: client,
+    auslawReachable: true,
+    requestedExplicitly: true,
+  });
+
+  assert.equal(enriched.payload.leadingAuthorities.length, 2);
+  assert.equal(enriched.payload.leadingAuthorities[0].citatorVerified, true);
+  assert.equal(enriched.payload.leadingAuthorities[0].judicialTreatment, 'followed');
+  assert.equal(enriched.payload.leadingAuthorities[1].citatorVerified, true);
+  assert.equal(enriched.payload.leadingAuthorities[1].judicialTreatment, 'followed');
+});
+
+test('quarantineAndEnrichDiscoveryPayload reconciles resolvedCitations against citatorMap and prunes unresolved dead entries', () => {
+  const citatorMap = new Map<string, CitatorCheckEvidence>([
+    [
+      '[2007] hca 22',
+      {
+        citation: '[2007] HCA 22',
+        caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+        citatorVerified: true,
+        judicialTreatment: 'followed',
+        verifiedUrl: 'https://jade.io/article/67123',
+        jadeArticleId: '67123',
+        court: 'HCA',
+      },
+    ],
+  ]);
+
+  const payload = makeSampleDiscoveryPayload();
+  const res = quarantineAndEnrichDiscoveryPayload({
+    payload,
+    targetJurisdiction: 'nsw',
+    resolvedCitations: [
+      {
+        kind: 'neutral_case',
+        raw: '[2007] HCA 22',
+        normalized: '[2007] HCA 22',
+        resolved: false,
+        isOfficialDomain: false,
+        isGovAu: false,
+        isJadeIo: false,
+        matchScore: 0,
+      },
+      {
+        kind: 'neutral_case',
+        raw: '[2099] HCA 999',
+        normalized: '[2099] HCA 999',
+        resolved: false,
+        isOfficialDomain: false,
+        isGovAu: false,
+        isJadeIo: false,
+        matchScore: 0,
+      },
+    ],
+    sources: [],
+    citatorEvidenceMap: citatorMap,
+  });
+
+  const rc = res.payload.resolvedCitations || [];
+  assert.equal(rc.length, 1);
+  assert.equal(rc[0].normalized, '[2007] HCA 22');
+  assert.equal(rc[0].resolved, true);
+  assert.equal(rc[0].citatorVerified, true);
+  assert.equal(rc[0].isOfficialDomain, true);
+  assert.equal(rc[0].source?.uri, 'https://jade.io/article/67123');
+});

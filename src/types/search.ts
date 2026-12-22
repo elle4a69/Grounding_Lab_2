@@ -236,6 +236,7 @@ export interface ResolvedCitationRecord {
   pinpoint?: string;
   precedingCaseHint?: string;
   resolved: boolean;
+  citatorVerified?: boolean;
   isOfficialDomain: boolean;
   isGovAu: boolean;
   isJadeIo: boolean;
