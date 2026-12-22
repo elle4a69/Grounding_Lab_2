@@ -3764,8 +3764,8 @@ export function buildLegalDiscoveryPromptSections(params: {
     ...(factSummary ? [`Fact Summary / Pre-Verified Chronology Context:\n${factSummary}`] : []),
     ...(auslawEvidenceNote ? [auslawEvidenceNote] : []),
     `Extract strictly grounded Australian legal doctrine covering only the claims, doctrines, and statutes raised by the facts across all 9 Australian jurisdictions (cth, nsw, vic, qld, wa, sa, tas, act, nt) and all relevant practice areas:
-1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (2-4 elements per cause where supported: elementKey, label, legalTest, burdenOfProof, standardOfProof, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]). Each element's verifiedAuthorities[] must contain ONLY authorities directly supporting that specific cause of action and element doctrine (NEVER pad unrelated doctrines with authorities from other causes or pillars). Whenever officer or director conduct is raised by the facts, explicitly extract statutory accessorial / officer involvement liability alongside primary corporate contraventions.
-2. Equitable Interests & Doctrines (equitableInterests[]): where raised by the facts, personal/proprietary/hybrid interests (including equitable rescission ab initio with restitutio in integrum, affirmation/election bars, and pecuniary adjustments, equitable estoppel, fiduciary/accessorial claims, unconscionable dealing, and constructive/resulting trusts or liens), ELM-### elements, thresholdRequirements[], and priorityAndNoticeRules.
+1. Causes of Action (causesOfAction[]): statutory ("statutory") and common law ("common_law", "contract", "tort", "restitution") claims with Stage-3 ELM-### elements (2-4 elements per cause where supported: elementKey, label, legalTest, burdenOfProof, standardOfProof, requiredFactualPredicate, verifiedAuthorities[], causationAndRemotenessTest, concurrentOrAlternativeTo[]). Each element's verifiedAuthorities[] must contain ONLY authorities directly supporting that specific cause of action and element doctrine (NEVER pad unrelated doctrines with authorities from other causes or pillars), and whenever a verified authority for that cause/doctrine exists in the retrieved sources, attach 1–3 verified authorities directly onto EVERY element's verifiedAuthorities[] (do NOT leave verifiedAuthorities: [] on elements of a cause that has verified leading authorities, especially deceit, statutory misleading conduct, collateral warranty, and equitable rescission). Whenever officer or director conduct is raised by the facts, explicitly extract statutory accessorial / officer involvement liability alongside primary corporate contraventions.
+2. Equitable Interests & Doctrines (equitableInterests[]): where raised by the facts, personal/proprietary/hybrid interests (including equitable rescission ab initio with restitutio in integrum, affirmation/election bars, and pecuniary adjustments, equitable estoppel, fiduciary/accessorial claims, unconscionable dealing, and constructive/resulting trusts or liens), ELM-### elements (whenever a verified authority for that doctrine exists in the retrieved sources, attach 1–3 verified authorities directly onto EVERY element's verifiedAuthorities[]—do NOT leave verifiedAuthorities: [] when verified leading authorities exist), thresholdRequirements[], and priorityAndNoticeRules.
 3. Precedent Lineage (precedentLineage[]): foundational authorities through High Court of Australia reception, binding intermediate appellate authority, and statutory modification relevant to the matter.
 4. Jurisdictional Divergences (jurisdictionalDivergences[]): contrast governing Australian doctrine with materially divergent UK/US or interstate/territory rules engaged by the claim family (including, whenever statutory misleading, consumer, or commercial prohibitions are raised, statutory strict-liability vs fault-based or scienter UK/US divergences). NEVER present rejected overseas doctrine as binding Australian law.
 5. Equitable Bars & Defences (equitableBarsAndDefences[]): applicable equitable bars, common-law defences, and statutory defences raised by the facts (e.g. laches, acquiescence, unclean hands, affirmation/election, change of position, bona fide purchaser for value without notice, hardship, contributory negligence, proportionate liability, illegality, limitation bars, or contractual disclaimer, entire-agreement, non-reliance, and exclusion clauses—explicitly distinguishing their legal effect on common-law collateral warranties (where inconsistency with the main contract or an entire-agreement clause may bar a collateral warranty) vs statutory misleading-conduct prohibitions (where contracting out is void, so clauses operate only as factual evidence on causation/reliance); and whenever rescission is raised, explicitly require fact-specific evaluation of equitable rescission bars including affirmation via continued performance/use or delay, impossibility of restitutio in integrum, and pecuniary adjustments for installation/retrofit/use, as well as laches, referencing concrete facts/dates from factSummary and verified authorities in keyAuthorities[]).
@@ -3843,6 +3843,11 @@ const AUSTRALIAN_DOCTRINAL_SEARCH_CUES: DoctrinalSearchCue[] = [
   },
   {
     pillars: ['common_law', 'mixed'],
+    cue: /\b(?:deceit|fraudulent\s+misrepresentation|fraud|scienter|reckless(?:ly)?|dishonest)\b/i,
+    query: 'deceit fraudulent misrepresentation scienter damages',
+  },
+  {
+    pillars: ['common_law', 'mixed'],
     cue: /\b(?:negligent\s+misstatement|negligence|duty\s+of\s+care|pure\s+economic\s+loss|standard\s+of\s+care)\b/i,
     query: 'negligent misstatement economic loss',
   },
@@ -3856,6 +3861,11 @@ const AUSTRALIAN_DOCTRINAL_SEARCH_CUES: DoctrinalSearchCue[] = [
     pillars: ['equity', 'mixed'],
     cue: /\b(?:rescission|rescind|restitutio|ab\s+initio|fraudulent\s+inducement|misrepresentation)\b/i,
     query: 'equitable rescission restitutio integrum',
+  },
+  {
+    pillars: ['equity', 'mixed'],
+    cue: /\b(?:rescission|partial\s+rescission|rescind|restitutio(?:\s+in\s+integrum)?|ab\s+initio|fraudulent\s+inducement)\b/i,
+    query: 'equitable rescission restitutio in integrum partial rescission',
   },
   {
     pillars: ['equity', 'mixed'],

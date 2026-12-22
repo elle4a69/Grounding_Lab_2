@@ -555,6 +555,12 @@ function scoreSourceForCitation(
       if (hintTokens.length > 0 && overlap >= Math.min(2, hintTokens.length)) {
         score += 40;
         reasons.push('case party name match');
+      } else if (
+        hintTokens.length > 0 &&
+        overlap === 0 &&
+        /\s+v\.?\s+/i.test(source.title || '')
+      ) {
+        return { score: 0, reason: 'conflicting case party name in source title' };
       }
     }
 

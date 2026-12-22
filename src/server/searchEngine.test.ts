@@ -733,3 +733,31 @@ test('buildLegalDiscoveryPromptSections distinguishes collateral-warranty vs sta
   );
   assert.ok(statQueries.some((q) => /misleading conduct accessorial actual knowledge/i.test(q)));
 });
+
+test('buildLegalDiscoveryPromptSections requires element-level verifiedAuthorities and generates deceit and partial rescission cues', () => {
+  const sections = buildLegalDiscoveryPromptSections({
+    question: 'Deceit, statutory misleading conduct, collateral warranty, and equitable rescission.',
+    claimType: 'mixed',
+    jurisdictionCode: 'nsw',
+    jurisdictionDisplay: 'New South Wales',
+  }).join('\n');
+
+  assert.match(sections, /attach 1–3 verified authorities directly onto EVERY element's verifiedAuthorities\[\]/i);
+  assert.match(sections, /do NOT leave verifiedAuthorities: \[\]/i);
+
+  const deceitQueries = buildFocusedDoctrinalSearchQueries(
+    'Assess tort of deceit and fraudulent misrepresentation.',
+    'Defendant made representation with scienter causing damages.',
+    'common_law'
+  );
+  assert.ok(deceitQueries.some((q) => /deceit fraudulent misrepresentation scienter damages/i.test(q)));
+
+  const rescissionQueries = buildFocusedDoctrinalSearchQueries(
+    'Assess equitable rescission and partial rescission.',
+    'Plaintiff seeks restitutio in integrum after fraudulent inducement.',
+    'equity'
+  );
+  assert.ok(
+    rescissionQueries.some((q) => /equitable rescission restitutio in integrum partial rescission/i.test(q))
+  );
+});

@@ -315,3 +315,36 @@ test('resolveAglc4Citations rejects reported_case sources whose neutral citation
   const amadioValid = matchingYear.find((r) => r.normalized === '(1983) 151 CLR 447');
   assert.ok(amadioValid?.resolved && amadioValid.isGovAu, 'matching 1983 neutral URL resolves cleanly');
 });
+
+test('resolveAglc4Citations rejects reported_case sources with conflicting case party names in the same year', () => {
+  const resolved = resolveAglc4Citations(
+    ['See Alpha Holdings Pty Ltd v Beta Corp (1995) 182 CLR 100.'],
+    [
+      {
+        index: 0,
+        title: 'Gamma Investments Pty Ltd v Delta Ltd (1995) 182 CLR 100',
+        domain: 'hcourt.gov.au',
+        uri: 'https://eresources.hcourt.gov.au/showCase/1995/HCA/1',
+      },
+    ]
+  );
+
+  const alpha = resolved.find((r) => r.normalized === '(1995) 182 CLR 100');
+  assert.ok(alpha);
+  assert.equal(alpha.resolved, false, 'same-year case with conflicting party names must not resolve');
+  assert.equal(alpha.matchScore, 0);
+
+  const matchingParties = resolveAglc4Citations(
+    ['See Alpha Holdings Pty Ltd v Beta Corp (1995) 182 CLR 100.'],
+    [
+      {
+        index: 0,
+        title: 'Alpha Holdings Pty Ltd v Beta Corp (1995) 182 CLR 100',
+        domain: 'hcourt.gov.au',
+        uri: 'https://eresources.hcourt.gov.au/showCase/1995/HCA/2',
+      },
+    ]
+  );
+  const alphaValid = matchingParties.find((r) => r.normalized === '(1995) 182 CLR 100');
+  assert.ok(alphaValid?.resolved && alphaValid.isGovAu, 'matching party names resolve cleanly');
+});
