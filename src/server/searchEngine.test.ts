@@ -704,3 +704,32 @@ test('buildLegalDiscoveryPromptSections enforces statutory ledger interaction, c
   assert.match(equitySections, /fact-specific evaluation of equitable (?:rescission )?bars/i);
   assert.match(equitySections, /verified authorities in keyAuthorities\[\]/i);
 });
+
+test('buildLegalDiscoveryPromptSections distinguishes collateral-warranty vs statutory disclaimer effect, requires rescission election, and generates doctrinal cues', () => {
+  const sections = buildLegalDiscoveryPromptSections({
+    question: 'Collateral warranty, entire-agreement clause, misleading conduct, accessorial liability, and rescission ab initio.',
+    claimType: 'mixed',
+    jurisdictionCode: 'vic',
+    jurisdictionDisplay: 'Victoria',
+  }).join('\n');
+
+  assert.match(sections, /common-law collateral warranties/i);
+  assert.match(sections, /inconsistency with the main contract or an entire-agreement clause may bar a collateral warranty/i);
+  assert.match(sections, /statutory misleading-conduct prohibitions/i);
+  assert.match(sections, /contracting out is void/i);
+  assert.match(sections, /electionRequired must be true on damages remedies that are mutually exclusive with rescission ab initio/i);
+
+  const clQueries = buildFocusedDoctrinalSearchQueries(
+    'Assess collateral warranty and entire agreement clause inconsistency.',
+    'Written contract contains an entire agreement and non-reliance clause.',
+    'common_law'
+  );
+  assert.ok(clQueries.some((q) => /collateral contract inconsistency entire agreement/i.test(q)));
+
+  const statQueries = buildFocusedDoctrinalSearchQueries(
+    'Assess statutory misleading conduct and accessorial liability.',
+    'Director had actual knowledge of essential elements and was knowingly concerned in the contravention.',
+    'statutory'
+  );
+  assert.ok(statQueries.some((q) => /misleading conduct accessorial actual knowledge/i.test(q)));
+});

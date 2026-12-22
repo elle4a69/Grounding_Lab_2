@@ -229,6 +229,21 @@ const LEGISLATION_REGEX = new RegExp(
 const LEADING_STATUTE_PREFIX_REGEX =
   /^(?:Under|In|Per|See|Pursuant\s+to|Section\s+\d+[A-Za-z]?\s+of\s+the|Part\s+[A-Za-z0-9-]+\s+of\s+the|Division\s+[A-Za-z0-9-]+\s+of\s+the|Subdivision\s+[A-Za-z0-9-]+\s+of\s+the|Schedule\s+\d+[A-Za-z]?\s+of\s+the|The)\s+/i;
 
+function stripUnbalancedTrailingParens(value: string): string {
+  let out = value;
+  let openCount = 0;
+  let closeCount = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (out[i] === '(') openCount++;
+    else if (out[i] === ')') closeCount++;
+  }
+  while (out.endsWith(')') && closeCount > openCount) {
+    out = out.slice(0, -1).trimEnd();
+    closeCount--;
+  }
+  return out;
+}
+
 function stripLeadingStatutePrefixes(rawTitle: string): string {
   let title = rawTitle.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 6; i++) {
@@ -343,11 +358,13 @@ export function parseAglc4Citations(text: string): ParsedAglc4Citation[] {
   // 3. Legislation
   LEGISLATION_REGEX.lastIndex = 0;
   while ((match = LEGISLATION_REGEX.exec(text)) !== null) {
-    const raw = match[0].replace(/[.,;:]+$/, '');
+    const raw = stripUnbalancedTrailingParens(match[0].replace(/[.,;:]+$/, ''));
     const title = stripLeadingStatutePrefixes(match[1] || match[4] || '');
     const explicitJur = match[2] || match[5];
     const jur = explicitJur || 'Cth';
-    const rawPinpoint = (match[3] || match[6] || '').replace(/[.,;:]+$/, '').trim();
+    const rawPinpoint = stripUnbalancedTrailingParens(
+      (match[3] || match[6] || '').replace(/[.,;:]+$/, '').trim()
+    );
     const pinpoint = rawPinpoint || undefined;
     const normalized = explicitJur
       ? `${title} (${explicitJur})${pinpoint ? ` ${pinpoint}` : ''}`
@@ -514,6 +531,15 @@ function scoreSourceForCitation(
     const year = (citation.year || '').toLowerCase();
     const series = (citation.courtOrSeries || '').toLowerCase();
     const page = (citation.numberOrPage || '').toLowerCase();
+
+    const candidateNeutrals = extractNeutralCitationsFromCandidate(rawHay);
+    if (
+      candidateNeutrals.length > 0 &&
+      citation.year &&
+      !candidateNeutrals.some((c) => Math.abs(Number(c.year) - Number(citation.year)) <= 2)
+    ) {
+      return { score: 0, reason: 'conflicting judgment year in source title/URL' };
+    }
 
     if (hay.includes(series) && new RegExp(`\\b${page}\\b`).test(hay) && hay.includes(year)) {
       score += 90;

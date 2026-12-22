@@ -265,3 +265,53 @@ test('parseAglc4Citations strips leading prose prepositions and structural conta
   assert.equal(parsed[4].statuteTitle, 'Civil Liability Act 2002');
   assert.equal(parsed[4].normalized, 'Civil Liability Act 2002 (NSW) s 5B');
 });
+
+test('parseAglc4Citations strips unbalanced trailing parens from parenthesized legislation pinpoints while preserving balanced subsections', () => {
+  const sample = [
+    'Interest is claimed (Federal Court of Australia Act 1976 (Cth) s 51A).',
+    'Liability arises (Competition and Consumer Act 2010 (Cth) s 18(1)).',
+    'Limitation Act 1969 (NSW) s 14(1)(a) applies.',
+  ].join(' ');
+
+  const parsed = parseAglc4Citations(sample).filter((c) => c.kind === 'legislation');
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0].pinpoint, 's 51A');
+  assert.equal(parsed[0].normalized, 'Federal Court of Australia Act 1976 (Cth) s 51A');
+  assert.equal(parsed[1].pinpoint, 's 18(1)');
+  assert.equal(parsed[1].normalized, 'Competition and Consumer Act 2010 (Cth) s 18(1)');
+  assert.equal(parsed[2].pinpoint, 's 14(1)(a)');
+  assert.equal(parsed[2].normalized, 'Limitation Act 1969 (NSW) s 14(1)(a)');
+});
+
+test('resolveAglc4Citations rejects reported_case sources whose neutral citation year conflicts by more than 2 years', () => {
+  const resolved = resolveAglc4Citations(
+    ['See Commercial Bank of Australia Ltd v Amadio (1983) 151 CLR 447.'],
+    [
+      {
+        index: 0,
+        title: 'Modern Citing Case [2026] FCA 123 (discussing Amadio (1983) 151 CLR 447)',
+        domain: 'jade.io',
+        uri: 'https://jade.io/article/999999',
+      },
+    ]
+  );
+
+  const amadio = resolved.find((r) => r.normalized === '(1983) 151 CLR 447');
+  assert.ok(amadio);
+  assert.equal(amadio.resolved, false, '2026 neutral citation must not hijack 1983 reported citation');
+  assert.equal(amadio.matchScore, 0);
+
+  const matchingYear = resolveAglc4Citations(
+    ['See Commercial Bank of Australia Ltd v Amadio (1983) 151 CLR 447.'],
+    [
+      {
+        index: 0,
+        title: 'Commercial Bank of Australia Ltd v Amadio (1983) 151 CLR 447',
+        domain: 'hcourt.gov.au',
+        uri: 'https://eresources.hcourt.gov.au/showCase/1983/HCA/14',
+      },
+    ]
+  );
+  const amadioValid = matchingYear.find((r) => r.normalized === '(1983) 151 CLR 447');
+  assert.ok(amadioValid?.resolved && amadioValid.isGovAu, 'matching 1983 neutral URL resolves cleanly');
+});
