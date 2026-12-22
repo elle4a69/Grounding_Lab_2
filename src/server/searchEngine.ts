@@ -652,7 +652,7 @@ async function runStructuredExtractionStage(params: {
       .join('\n')}`,
   ];
 
-  const stage2aThinkingConfig = resolveThinkingConfig(params.model, 'MEDIUM');
+  const stage2aThinkingConfig = resolveThinkingConfig(params.model, 'LOW');
 
   const buildStructRequest = (promptText: string, systemInstruction: string) => ({
     model: params.model,

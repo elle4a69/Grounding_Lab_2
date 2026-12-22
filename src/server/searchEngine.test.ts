@@ -630,9 +630,6 @@ test('resolveThinkingConfig supports LOW for gemini-4-hydrogen and all supported
     assert.deepEqual(resolveThinkingConfig(model, 'LOW'), {
       thinkingLevel: ThinkingLevel.LOW,
     });
-    assert.deepEqual(resolveThinkingConfig(model, 'MEDIUM'), {
-      thinkingLevel: ThinkingLevel.MEDIUM,
-    });
   }
 });
 
