@@ -278,7 +278,7 @@ function resolveCitationsServerSide(params: {
     entries.push({ text: params.groundedAnswerText });
   }
   if (params.structuredOutput) {
-    for (const str of collectStringsFromUnknown(params.structuredOutput)) {
+    for (const str of collectCitationEligibleStrings(params.structuredOutput)) {
       entries.push({ text: str });
     }
   }
@@ -629,70 +629,129 @@ async function runStructuredExtractionStage(params: {
   groundedAnswerText: string;
   sources: GroundedSourceItem[];
   executedQueriesCount: number;
+  extraDirective?: string;
+  stageLabel?: string;
 }): Promise<{
   structuredOutput: unknown;
   rawApiCall: RawApiCallEnvelope;
+  rawApiCalls: RawApiCallEnvelope[];
   metric: StageBenchmarkMetric;
 }> {
   const ai = getGeminiClient();
   const startedAt = Date.now();
   const normalizedUserSchema = normalizeToGeminiSchema(params.config.responseSchema);
-  const structPrompt = [
+  const stageLabel = params.stageLabel || 'Stage 2A — Structured Extraction';
+  const basePromptParts = [
     'Extract a strictly accurate JSON object conforming to the target schema using ONLY the grounded evidence below.',
     'Do not fabricate facts not present in the grounded evidence. If a required array or citation field lacks grounded evidence, emit an empty array [] or omit the ungrounded item — NEVER emit "Unverified in retrieved sources" or "Unverified..." placeholder strings inside arrays or citation fields.',
+    ...(params.extraDirective ? [params.extraDirective] : []),
     `Original search prompt: ${params.resolvedPrompt}`,
     `Grounded evidence:\n${params.groundedAnswerText}`,
     `Sources:\n${params.sources
       .map((s) => `[${s.index + 1}] ${s.title} (${s.domain}) — ${s.uri}`)
       .join('\n')}`,
-  ].join('\n\n');
+  ];
 
-  const structRequest = {
+  const buildStructRequest = (promptText: string, systemInstruction: string) => ({
     model: params.model,
-    contents: structPrompt,
+    contents: promptText,
     config: {
-      systemInstruction:
-        'You are a deterministic structured data extractor. Return strictly valid JSON adhering to the supplied responseSchema.',
+      systemInstruction,
       responseMimeType: 'application/json',
       responseSchema: normalizedUserSchema,
+      maxOutputTokens: 16384,
       ...(typeof params.config.seed === 'number' ? { seed: params.config.seed } : {}),
     },
-  };
+  });
 
+  const structRequest = buildStructRequest(
+    basePromptParts.join('\n\n'),
+    'You are a deterministic structured data extractor. Return strictly valid JSON adhering to the supplied responseSchema.'
+  );
+
+  const attempt1Started = Date.now();
   const structResp = await generateContentWithTimeout(ai, structRequest as any);
-  const durationMs = Date.now() - startedAt;
-  const tokens = extractUsageTokens(structResp.usageMetadata);
-
-  let structuredOutput: unknown;
-  try {
-    structuredOutput = JSON.parse((structResp.text ?? '{}').trim());
-  } catch {
-    structuredOutput = { rawText: structResp.text ?? '' };
-  }
-
-  return {
-    structuredOutput,
-    rawApiCall: {
-      stage: 'Stage 2A — Structured JSON Extraction',
+  const attempt1DurationMs = Date.now() - attempt1Started;
+  const tokens1 = extractUsageTokens(structResp.usageMetadata);
+  const rawApiCalls: RawApiCallEnvelope[] = [
+    {
+      stage: stageLabel,
       model: params.model,
-      durationMs,
+      durationMs: attempt1DurationMs,
       request: structRequest,
       response: JSON.parse(JSON.stringify(structResp)),
       usageMetadata: structResp.usageMetadata
         ? {
-            promptTokenCount: tokens.promptTokens,
-            candidatesTokenCount: tokens.candidateTokens,
-            totalTokenCount: tokens.totalTokens,
+            promptTokenCount: tokens1.promptTokens,
+            candidatesTokenCount: tokens1.candidateTokens,
+            totalTokenCount: tokens1.totalTokens,
           }
         : undefined,
     },
+  ];
+
+  let structuredOutput: unknown;
+  let totalPromptTokens = tokens1.promptTokens;
+  let totalCandidateTokens = tokens1.candidateTokens;
+  let totalTokens = tokens1.totalTokens;
+
+  try {
+    structuredOutput = JSON.parse((structResp.text ?? '').trim());
+  } catch {
+    const retryPrompt = [
+      'CRITICAL RETRY DIRECTIVE: The previous extraction returned malformed or truncated JSON. Return strictly valid, complete, concise JSON conforming to the responseSchema. Emit zero prose commentary, scratchpad notes, or parenthetical explanations inside array elements.',
+      ...basePromptParts,
+    ].join('\n\n');
+    const retryRequest = buildStructRequest(
+      retryPrompt,
+      'You are a deterministic structured data extractor. Return strictly valid, complete, concise JSON adhering to the supplied responseSchema with zero prose commentary inside array elements.'
+    );
+    const attempt2Started = Date.now();
+    const retryResp = await generateContentWithTimeout(ai, retryRequest as any);
+    const attempt2DurationMs = Date.now() - attempt2Started;
+    const tokens2 = extractUsageTokens(retryResp.usageMetadata);
+    totalPromptTokens += tokens2.promptTokens;
+    totalCandidateTokens += tokens2.candidateTokens;
+    totalTokens += tokens2.totalTokens;
+    rawApiCalls.push({
+      stage: `${stageLabel} (JSON Retry)`,
+      model: params.model,
+      durationMs: attempt2DurationMs,
+      request: retryRequest,
+      response: JSON.parse(JSON.stringify(retryResp)),
+      usageMetadata: retryResp.usageMetadata
+        ? {
+            promptTokenCount: tokens2.promptTokens,
+            candidatesTokenCount: tokens2.candidateTokens,
+            totalTokenCount: tokens2.totalTokens,
+          }
+        : undefined,
+    });
+
+    try {
+      structuredOutput = JSON.parse((retryResp.text ?? '').trim());
+    } catch (retryErr: unknown) {
+      const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+      throw new Error(
+        `Stage 2A structured JSON extraction failed closed after retry: invalid JSON response (${msg})`
+      );
+    }
+  }
+
+  const durationMs = Date.now() - startedAt;
+  return {
+    structuredOutput,
+    rawApiCall: rawApiCalls[rawApiCalls.length - 1],
+    rawApiCalls,
     metric: {
       stageId: 'stage_2a_extraction',
-      stageLabel: 'Stage 2A — Structured Extraction',
+      stageLabel,
       status: 'completed',
       model: params.model,
       durationMs,
-      ...tokens,
+      promptTokens: totalPromptTokens,
+      candidateTokens: totalCandidateTokens,
+      totalTokens,
       executedQueriesCount: params.executedQueriesCount,
       sourcesRetrievedCount: params.sources.length,
     },
@@ -1166,7 +1225,7 @@ export async function runPostAnalysisStage(params: {
       sources: params.sources,
       executedQueriesCount: params.executedQueries.length,
     });
-    rawApiCalls.push(res.rawApiCall);
+    rawApiCalls.push(...res.rawApiCalls);
     stageMetrics.push(res.metric);
     return { structuredOutput: res.structuredOutput };
   })();
@@ -2580,7 +2639,8 @@ export const LEGAL_DISCOVERY_RESPONSE_SCHEMA: Record<string, unknown> = {
           sections: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Specific sections, parts, or schedules (e.g. "s 18", "s 236").',
+            description:
+              'Bare statutory section, schedule, part, or rule identifiers ONLY (e.g. "s 18", "Schedule 2", "s 9-5", "Part VIA"). Emit zero parenthetical commentary or chain-of-thought prose.',
           },
         },
         required: ['act', 'sections'],
@@ -2759,7 +2819,12 @@ export const LEGAL_DISCOVERY_RESPONSE_SCHEMA: Record<string, unknown> = {
         properties: {
           act: { type: 'string' },
           jurisdiction: { type: 'string' },
-          sections: { type: 'array', items: { type: 'string' } },
+          sections: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Bare statutory section, schedule, part, or rule identifiers ONLY (e.g. "s 18", "Schedule 2", "s 9-5", "Part VIA"). Emit zero parenthetical commentary or chain-of-thought prose.',
+          },
           effectOnNonStatutoryClaim: { type: 'string' },
         },
         required: ['act', 'jurisdiction', 'sections', 'effectOnNonStatutoryClaim'],
@@ -2834,6 +2899,81 @@ function isUnverifiedPlaceholder(value: string): boolean {
 function cleanNonPlaceholderString(value: unknown): string {
   const s = String(value ?? '').trim();
   return isUnverifiedPlaceholder(s) ? '' : s;
+}
+
+const STATUTORY_PINPOINT_REGEX =
+  /^(?:(?:Schedule|Sch\.?|Part|Pt\.?|Division|Div\.?|Subdivision|Subdiv\.?|Chapter|Ch\.?)\s*[A-Za-z0-9.-]+(?:\s*,?\s*)?)?(?:(?:ss?|sections?|regs?|regulations?|cls?|clauses?|rules?|r)\.?\s*)?\d+[A-Za-z0-9.-]*(?:\([A-Za-z0-9]+\))*$/i;
+
+const STATUTORY_CONTAINER_REGEX =
+  /^(?:Schedule|Sch\.?|Part|Pt\.?|Division|Div\.?|Subdivision|Subdiv\.?|Chapter|Ch\.?)\s+[A-Za-z0-9.-]+$/i;
+
+export const CITATION_EXTRACTION_EXCLUDED_KEYS = new Set([
+  'coverageGaps',
+  'quarantinedCitations',
+  'commentary',
+]);
+
+export function collectCitationEligibleStrings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed) out.push(trimmed);
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectCitationEligibleStrings(item, out);
+    }
+    return out;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (CITATION_EXTRACTION_EXCLUDED_KEYS.has(key)) continue;
+      collectCitationEligibleStrings(val, out);
+    }
+  }
+  return out;
+}
+
+export function isValidPreRetrievalLead(lead: { title?: string; url?: string }): boolean {
+  const title = String(lead.title ?? '').trim();
+  const url = String(lead.url ?? '').trim();
+  if (!url) return false;
+  if (/\bsynthetic\b/i.test(title)) return false;
+  if (/jade\.io\/article\//i.test(url) && !/jade\.io\/article\/\d+(?:$|[/?#])/i.test(url)) {
+    return false;
+  }
+  return true;
+}
+
+export function sanitizeStatutorySectionTokens(rawSections: unknown): string[] {
+  if (!Array.isArray(rawSections)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const item of rawSections) {
+    const cleaned = cleanNonPlaceholderString(item);
+    if (!cleaned) continue;
+
+    // Strip trailing parenthetical commentary while preserving attached valid subsection parens like (1)(a)
+    const token = cleaned.replace(
+      /\s+\((?![0-9]{1,3}[A-Za-z]?\)|[a-z]{1,2}\)|[ivx]{1,4}\))[^)]*\)\s*$/,
+      ''
+    ).trim();
+
+    if (!token || token.length > 36) continue;
+    if (/[—–]|\blet['’]?s\b|\bemit\s+/i.test(token)) continue;
+    if (!STATUTORY_PINPOINT_REGEX.test(token) && !STATUTORY_CONTAINER_REGEX.test(token)) {
+      continue;
+    }
+
+    const key = token.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(token);
+    }
+  }
+
+  return out;
 }
 
 function normalizeStringArray(value: unknown): string[] {
@@ -3036,7 +3176,7 @@ export function normalizeLegalDiscoveryPayload(
           if (!act) return null;
           return {
             act,
-            sections: normalizeStringArray(rec.sections),
+            sections: sanitizeStatutorySectionTokens(rec.sections),
           };
         })
         .filter((v): v is { act: string; sections: string[] } => v !== null)
@@ -3297,7 +3437,7 @@ export function normalizeLegalDiscoveryPayload(
           return {
             act,
             jurisdiction: String(rec.jurisdiction ?? options.jurisdictionCode).trim() || options.jurisdictionCode,
-            sections: normalizeStringArray(rec.sections),
+            sections: sanitizeStatutorySectionTokens(rec.sections),
             effectOnNonStatutoryClaim: String(rec.effectOnNonStatutoryClaim ?? '').trim(),
             ...(options.asAtDate ? { asAtDate: options.asAtDate } : {}),
           };
@@ -4321,7 +4461,13 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
         Promise.all(preRetrievalTasks),
         Promise.all(doctrinalTasks),
       ]);
-      const mergedLeads = mergePreRetrievalLeadGroups(nonDoctrinalResults, doctrinalResults, 32, 4);
+      const filteredNonDoctrinal = nonDoctrinalResults.map((group) =>
+        group.filter((lead) => isValidPreRetrievalLead(lead))
+      );
+      const filteredDoctrinal = doctrinalResults.map((group) =>
+        group.filter((lead) => isValidPreRetrievalLead(lead))
+      );
+      const mergedLeads = mergePreRetrievalLeadGroups(filteredNonDoctrinal, filteredDoctrinal, 32, 4);
       const lines: string[] = [];
       let sourceIdx = 0;
       for (const item of mergedLeads) {
@@ -4494,29 +4640,77 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
   }
 
   // Re-run server-side AGLC4 citation resolution across both Stage 1 & Stage 2 outputs + merged AusLaw sources
-  const citationTexts = [
-    run.groundedAnswerText,
-    ...collectStringsFromUnknown(run.structuredOutput),
-  ].filter(Boolean);
-  run.resolvedCitations = extractUniqueResolvedAglc4Citations(
-    citationTexts,
-    run.sources.map((s) => ({
-      index: s.index,
-      title: s.title,
-      domain: s.domain,
-      uri: s.uri,
-      filterStatus: s.filterStatus,
-    }))
-  );
-  run.llmEnvelope.resolvedCitations = run.resolvedCitations;
+  const resolveCitationsForDiscovery = () => {
+    const citationTexts = [
+      run.groundedAnswerText,
+      ...collectCitationEligibleStrings(run.structuredOutput),
+    ].filter(Boolean);
+    run.resolvedCitations = extractUniqueResolvedAglc4Citations(
+      citationTexts,
+      run.sources.map((s) => ({
+        index: s.index,
+        title: s.title,
+        domain: s.domain,
+        uri: s.uri,
+        filterStatus: s.filterStatus,
+      }))
+    );
+    run.llmEnvelope.resolvedCitations = run.resolvedCitations;
+  };
 
-  const normalizedDiscovery = normalizeLegalDiscoveryPayload(run.structuredOutput, run, {
+  resolveCitationsForDiscovery();
+
+  let normalizedDiscovery = normalizeLegalDiscoveryPayload(run.structuredOutput, run, {
     jurisdictionCode,
     applicableJurisdictions,
     fallbackJurisdiction: jurisdictionDisplay,
     claimType,
     asAtDate,
   });
+
+  const needsCompletenessRetry =
+    nonBlockedSources.length > 0 &&
+    (((claimType === 'statutory' || claimType === 'common_law') &&
+      normalizedDiscovery.causesOfAction.length === 0) ||
+      (claimType === 'equity' &&
+        normalizedDiscovery.causesOfAction.length === 0 &&
+        normalizedDiscovery.equitableInterests.length === 0));
+
+  if (needsCompletenessRetry) {
+    const retryModel: AnalysisModelId =
+      config.extractionModel ||
+      (config.model !== 'deep-research-preview-04-2026'
+        ? (config.model as AnalysisModelId)
+        : 'gemini-3.1-flash-lite');
+    const retryRes = await runStructuredExtractionStage({
+      config,
+      model: retryModel,
+      resolvedPrompt: run.resolvedPrompt || config.prompt,
+      groundedAnswerText: run.groundedAnswerText,
+      sources: run.sources,
+      executedQueriesCount: (run.executedQueries || []).length,
+      extraDirective:
+        'Ensure causesOfAction[] / equitableInterests[] are fully populated from the grounded evidence with concise, valid JSON and bare statutory section tokens.',
+      stageLabel: 'Stage 2A — Structured Extraction (Completeness Retry)',
+    });
+    run.structuredOutput = retryRes.structuredOutput;
+    run.llmEnvelope.structuredData = retryRes.structuredOutput;
+    if (Array.isArray(run.rawApiCalls)) {
+      run.rawApiCalls.push(...retryRes.rawApiCalls);
+    }
+    if (Array.isArray(run.stageMetrics)) {
+      run.stageMetrics.push(retryRes.metric);
+      run.llmEnvelope.stageMetrics = run.stageMetrics;
+    }
+    resolveCitationsForDiscovery();
+    normalizedDiscovery = normalizeLegalDiscoveryPayload(run.structuredOutput, run, {
+      jurisdictionCode,
+      applicableJurisdictions,
+      fallbackJurisdiction: jurisdictionDisplay,
+      claimType,
+      asAtDate,
+    });
+  }
 
   // Deterministic post-extraction `:9025` citator verification + fail-closed citation quarantine
   const { payload: verifiedDiscovery } = await enrichAndQuarantineWithAuslaw({

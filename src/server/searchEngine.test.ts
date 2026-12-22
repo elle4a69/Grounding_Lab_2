@@ -8,9 +8,12 @@ import {
   buildLegalDiscoveryPromptSections,
   buildLegalDiscoveryResponseSchema,
   buildSearchDirectives,
+  collectCitationEligibleStrings,
+  isValidPreRetrievalLead,
   mergePreRetrievalLeadGroups,
   normalizeElementList,
   normalizeLegalDiscoveryPayload,
+  sanitizeStatutorySectionTokens,
   stripAuslawLeadsForSearchRetry,
 } from './searchEngine.ts';
 import { mergeSearchRunConfig } from '../lib/defaults.ts';
@@ -475,4 +478,141 @@ test('mergePreRetrievalLeadGroups enforces 32-source cap and prevents earlier no
     assert.equal(count, 3, `Expected 3 leads from ${g}, got ${count}`);
   }
   assert.equal(merged.filter((m) => m.group === 'stat').length, 20);
+});
+
+test('sanitizeStatutorySectionTokens strips trailing commentary, rejects scratchpad prose, and preserves valid Australian statutory tokens', () => {
+  const result = sanitizeStatutorySectionTokens([
+    's 29(1) (goods/services representations regarding quality)',
+    's 29(1)(a) (false representation)',
+    'emit s 29',
+    'not Schedule 2 — let\'s separate into main Act',
+    'Schedule 2',
+    'Part VIA',
+    's 9-5',
+    'r 14.28',
+    'reg 5.1',
+    's 18',
+    'Schedule 2, s 18',
+    'Unverified in retrieved sources',
+    's 1234567890123456789012345678901234567',
+  ]);
+
+  assert.deepEqual(result, [
+    's 29(1)',
+    's 29(1)(a)',
+    'Schedule 2',
+    'Part VIA',
+    's 9-5',
+    'r 14.28',
+    'reg 5.1',
+    's 18',
+    'Schedule 2, s 18',
+  ]);
+
+  const normalized = normalizeLegalDiscoveryPayload(
+    {
+      legislation: [
+        {
+          act: 'Competition and Consumer Act 2010 (Cth)',
+          sections: ['s 29(1) (goods/services...)', 'emit s 18', 'Schedule 2'],
+        },
+      ],
+      statutoryOverlays: [
+        {
+          act: 'Civil Liability Act 2002 (NSW)',
+          jurisdiction: 'nsw',
+          sections: ['Part 1A', 'not Part 2 — let\'s omit', 's 5B(1) (precautions)'],
+          effectOnNonStatutoryClaim: 'Modifies duty and breach.',
+        },
+      ],
+    },
+    {
+      id: 'run-sec-1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      title: 'Test',
+      config: mergeSearchRunConfig({}),
+      resolvedPrompt: '',
+      groundedAnswerText: '',
+      structuredOutput: null,
+      executedQueries: [],
+      sources: [],
+      claimMappings: [],
+      resolvedCitations: [],
+      discoveries: { terminology: [], concepts: [], references: [] },
+      epistemic: {
+        confidence: 'medium',
+        confidenceRationale: 'Test',
+        coverageGaps: [],
+        conflicts: [],
+        dataFreshness: { newestDate: '2026-01-01', oldestDate: '2026-01-01', summary: 'Test' },
+      },
+      rubricAudit: [],
+      recommendedSearches: [],
+      rawApiCalls: [],
+      llmEnvelope: {} as never,
+      tokenEstimates: { compactLlmTokens: 0, fullDebugTokens: 0, savedPercent: 0 },
+      durationMs: 0,
+      configFingerprint: 'test',
+    },
+    { jurisdictionCode: 'nsw', claimType: 'mixed' }
+  );
+
+  assert.deepEqual(normalized.legislation[0].sections, ['s 29(1)', 'Schedule 2']);
+  assert.deepEqual(normalized.statutoryOverlays[0].sections, ['Part 1A', 's 5B(1)']);
+});
+
+test('isValidPreRetrievalLead filters synthetic leads and malformed non-numeric jade.io article URLs', () => {
+  assert.equal(
+    isValidPreRetrievalLead({
+      title: 'Synthetic Matter Fixture [2024] NSWSC 1',
+      url: 'https://jade.io/article/123456',
+    }),
+    false
+  );
+  assert.equal(
+    isValidPreRetrievalLead({
+      title: 'Valid Case Name [2024] NSWSC 1',
+      url: 'https://jade.io/article/not-numeric-slug',
+    }),
+    false
+  );
+  assert.equal(
+    isValidPreRetrievalLead({
+      title: 'Valid Case Name [2024] NSWSC 1',
+      url: 'https://jade.io/article/987654',
+    }),
+    true
+  );
+  assert.equal(
+    isValidPreRetrievalLead({
+      title: 'Valid Case Name [2024] NSWSC 1',
+      url: 'https://jade.io/article/987654?highlight=test',
+    }),
+    true
+  );
+  assert.equal(
+    isValidPreRetrievalLead({
+      title: 'Corporations Act 2001 (Cth)',
+      url: 'https://www.legislation.gov.au/C2004A00818/latest/text',
+    }),
+    true
+  );
+  assert.equal(isValidPreRetrievalLead({ title: 'No URL', url: '' }), false);
+});
+
+test('collectCitationEligibleStrings omits coverageGaps, quarantinedCitations, and commentary while preserving doctrinal fields', () => {
+  const strings = collectCitationEligibleStrings({
+    leadingAuthorities: [{ caseName: 'Farah Constructions', neutralCitation: '[2007] HCA 22' }],
+    coverageGaps: ['Unverified citation [2099] HCA 999 mentioned in gap note'],
+    quarantinedCitations: [{ citation: '[2098] NSWCA 888', reason: 'not found' }],
+    commentary: ['Excluded dicta [2097] VSC 777'],
+    causesOfAction: [{ name: 'Breach of statutory duty', jurisdiction: 'cth' }],
+  });
+
+  const joined = strings.join(' ');
+  assert.match(joined, /\[2007\] HCA 22/);
+  assert.match(joined, /Breach of statutory duty/);
+  assert.ok(!joined.includes('[2099] HCA 999'));
+  assert.ok(!joined.includes('[2098] NSWCA 888'));
+  assert.ok(!joined.includes('[2097] VSC 777'));
 });

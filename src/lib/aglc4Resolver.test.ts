@@ -145,3 +145,100 @@ test('parseAglc4Citations parses parenthetical Act titles and minor connectors i
     'parses Personal Property Securities (Consequential Amendments) Act 2009 (Cth) s 10'
   );
 });
+
+test('resolveAglc4Citations rejects conflicting neutral citations and refuses jade.io + party-name resolution without tuple match', () => {
+  const resolvedConflicting = resolveAglc4Citations(
+    ['See Selig v Wealthsure Pty Ltd [2013] FCA 348.'],
+    [
+      {
+        index: 0,
+        title: 'Selig v Wealthsure Pty Ltd [2015] HCA 18',
+        domain: 'jade.io',
+        uri: 'https://jade.io/article/391000',
+      },
+    ]
+  );
+  const fcaCit = resolvedConflicting.find((r) => r.normalized === '[2013] FCA 348');
+  assert.ok(fcaCit);
+  assert.equal(fcaCit.resolved, false, 'must reject [2015] HCA 18 source for [2013] FCA 348');
+  assert.equal(fcaCit.matchScore, 0);
+
+  const resolvedNoTuple = resolveAglc4Citations(
+    ['See Selig v Wealthsure Pty Ltd [2013] FCA 348.'],
+    [
+      {
+        index: 0,
+        title: 'Selig v Wealthsure Pty Ltd',
+        domain: 'jade.io',
+        uri: 'https://jade.io/article/391000',
+      },
+    ]
+  );
+  const noTupleCit = resolvedNoTuple.find((r) => r.normalized === '[2013] FCA 348');
+  assert.ok(noTupleCit);
+  assert.equal(
+    noTupleCit.resolved,
+    false,
+    'must not resolve neutral_case from jade.io + party name alone without (year, court, number) match'
+  );
+});
+
+test('resolveAglc4Citations rejects conflicting legislation Schedule/Part/Section pinpoints while preserving Act-level .gov.au landing pages', () => {
+  const conflicting = resolveAglc4Citations(
+    ['Competition and Consumer Act 2010 (Cth) Part VIA.'],
+    [
+      {
+        index: 0,
+        title: 'Competition and Consumer Act 2010 (Cth) - Schedule 2 s 18',
+        domain: 'legislation.gov.au',
+        uri: 'https://www.legislation.gov.au/C2004A00109/latest/text/sch2/s18',
+      },
+    ]
+  );
+  const partVia = conflicting.find(
+    (r) => r.normalized === 'Competition and Consumer Act 2010 (Cth) Part VIA'
+  );
+  assert.ok(partVia);
+  assert.equal(partVia.resolved, false, 'Part VIA must not resolve against Schedule 2 s 18');
+  assert.equal(partVia.matchScore, 0);
+
+  const conflictingSec = resolveAglc4Citations(
+    ['Competition and Consumer Act 2010 (Cth) Schedule 2, s 29.'],
+    [
+      {
+        index: 0,
+        title: 'Competition and Consumer Act 2010 (Cth) - Schedule 2 s 18',
+        domain: 'legislation.gov.au',
+        uri: 'https://www.legislation.gov.au/C2004A00109/latest/text/sch2/s18',
+      },
+    ]
+  );
+  const sch2S29 = conflictingSec.find(
+    (r) => r.normalized === 'Competition and Consumer Act 2010 (Cth) Schedule 2, s 29'
+  );
+  assert.ok(sch2S29);
+  assert.equal(sch2S29.resolved, false, 'Schedule 2 s 29 must not resolve against Schedule 2 s 18');
+  assert.equal(sch2S29.matchScore, 0);
+
+  const actLanding = resolveAglc4Citations(
+    [
+      'Competition and Consumer Act 2010 (Cth) Part VIA; Competition and Consumer Act 2010 (Cth) Schedule 2, s 18.',
+    ],
+    [
+      {
+        index: 0,
+        title: 'Competition and Consumer Act 2010 - Federal Register of Legislation',
+        domain: 'legislation.gov.au',
+        uri: 'https://www.legislation.gov.au/C2004A00109/latest/text',
+      },
+    ]
+  );
+  const partViaLanding = actLanding.find(
+    (r) => r.normalized === 'Competition and Consumer Act 2010 (Cth) Part VIA'
+  );
+  const sch2Landing = actLanding.find(
+    (r) => r.normalized === 'Competition and Consumer Act 2010 (Cth) Schedule 2, s 18'
+  );
+  assert.ok(partViaLanding?.resolved && partViaLanding.isGovAu, 'Act-level .gov.au landing page preserved for Part VIA');
+  assert.ok(sch2Landing?.resolved && sch2Landing.isGovAu, 'Act-level .gov.au landing page preserved for Schedule 2, s 18');
+});

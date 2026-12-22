@@ -373,12 +373,75 @@ function tokenize(str: string): string[] {
     .filter((w) => w.length >= 3 && !['the', 'and', 'act', 'pty', 'ltd', 'inc', 'for', 'of'].includes(w));
 }
 
+function extractNeutralCitationsFromCandidate(
+  text: string
+): Array<{ year: string; court: string; num: string }> {
+  const found: Array<{ year: string; court: string; num: string }> = [];
+  const seen = new Set<string>();
+  const add = (year: string, courtRaw: string, num: string) => {
+    const y = year.toLowerCase();
+    const cRaw = courtRaw.replace(/\s+/g, ' ').trim().toLowerCase();
+    const c = cRaw.startsWith('ewca') ? 'ewca' : cRaw;
+    const n = num.toLowerCase();
+    const key = `${y}|${c}|${n}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      found.push({ year: y, court: c, num: n });
+    }
+  };
+
+  const bracketRe = new RegExp(NEUTRAL_CASE_REGEX.source, 'gi');
+  let m: RegExpExecArray | null;
+  while ((m = bracketRe.exec(text)) !== null) {
+    add(m[1], m[2], m[3]);
+  }
+
+  const urlSlashRe =
+    /\/((?:1[5-9]|20)\d{2})\/(HCA|FCAFC|FCA|FamCAFC|FamCA|FedCFamC1A|FedCFamC1F|FedCFamC2G|FCCA|AATA|ARTA|FWCFB|FWC|NSWCA|NSWCCA|NSWSC|NSWLEC|NSWDC|NSWCATAP|VSCA|VSC|VCC|VCAT|QCA|QSC|QDC|QCAT|WASCA|WASC|WADC|SASCA|SASCFC|SASC|SADC|TASFC|TASCCA|TASSC|ACTCA|ACTSC|NTCA|NTCCA|NTSC|UKSC|UKHL|UKPC|EWCA|EWHC|NZSC|NZCA|NZHC)\/(\d{1,5})(?:[/?#.]|$)/gi;
+  while ((m = urlSlashRe.exec(text)) !== null) {
+    add(m[1], m[2], m[3]);
+  }
+
+  const urlCourtFirstRe =
+    /\/(HCA|FCAFC|FCA|FamCAFC|FamCA|FedCFamC1A|FedCFamC1F|FedCFamC2G|FCCA|AATA|ARTA|FWCFB|FWC|NSWCA|NSWCCA|NSWSC|NSWLEC|NSWDC|NSWCATAP|VSCA|VSC|VCC|VCAT|QCA|QSC|QDC|QCAT|WASCA|WASC|WADC|SASCA|SASCFC|SASC|SADC|TASFC|TASCCA|TASSC|ACTCA|ACTSC|NTCA|NTCCA|NTSC|UKSC|UKHL|UKPC|EWCA|EWHC|NZSC|NZCA|NZHC)\/((?:1[5-9]|20)\d{2})\/(\d{1,5})(?:[/?#.]|$)/gi;
+  while ((m = urlCourtFirstRe.exec(text)) !== null) {
+    add(m[2], m[1], m[3]);
+  }
+
+  return found;
+}
+
+function extractLegislationPinpointComponents(text: string): {
+  schedule: string;
+  part: string;
+  section: string;
+} {
+  if (!text) return { schedule: '', part: '', section: '' };
+  const schedMatch =
+    text.match(/\b(?:schedule|sch)\.?\s*([0-9]+[a-z0-9.-]*)\b/i) ||
+    text.match(/(?:\/|#)(?:schedule|sch)[._-]?([0-9]+[a-z0-9.-]*)(?:\.html?|[/?#&]|$)/i);
+  const partMatch =
+    text.match(/\b(?:part|pt)\.?\s+([0-9ivx]+[a-z0-9.-]*)\b/i) ||
+    text.match(/(?:\/|#)(?:part|pt)[._-]([0-9ivx]+[a-z0-9.-]*)(?:\.html?|[/?#&]|$)/i);
+  const secMatch =
+    text.match(/\b(?:sections?|sect\.?|ss?\.?)\s+([0-9]+[a-z0-9.-]*)\b/i) ||
+    text.match(/(?:\/|#)(?:sect?|s)[._-]([0-9]+[a-z0-9.-]*)(?:\.html?|[/?#&]|$)/i) ||
+    text.match(/\/s([0-9]+[a-z0-9.-]*)\.html?(?:[?#]|$)/i);
+
+  return {
+    schedule: schedMatch ? schedMatch[1].toLowerCase().replace(/[.,;:]+$/, '') : '',
+    part: partMatch ? partMatch[1].toLowerCase().replace(/[.,;:]+$/, '') : '',
+    section: secMatch ? secMatch[1].toLowerCase().replace(/[.,;:]+$/, '') : '',
+  };
+}
+
 function scoreSourceForCitation(
   citation: ParsedAglc4Citation,
   source: CitationSourceCandidate
 ): { score: number; reason: string } {
   const domain = normalizeDomain(source.domain || '');
-  const hay = `${source.title || ''} ${source.uri || ''}`.toLowerCase();
+  const rawHay = `${source.title || ''} ${source.uri || ''}`;
+  const hay = rawHay.toLowerCase();
   const compactHay = hay.replace(/[^a-z0-9]/g, '');
   let score = 0;
   const reasons: string[] = [];
@@ -388,13 +451,28 @@ function scoreSourceForCitation(
     const court = (citation.courtOrSeries || '').toLowerCase();
     const num = (citation.numberOrPage || '').toLowerCase();
 
+    const candidateNeutrals = extractNeutralCitationsFromCandidate(rawHay);
+    const hasExactOrTupleMatch =
+      hay.includes(`[${year}] ${court} ${num}`) ||
+      hay.includes(`${year} ${court} ${num}`) ||
+      compactHay.includes(`${year}${court}${num}`) ||
+      (Boolean(year && court && num) &&
+        hay.includes(year) &&
+        hay.includes(court) &&
+        new RegExp(`\\b${num}\\b`).test(hay)) ||
+      candidateNeutrals.some((c) => c.year === year && c.court === court && c.num === num);
+
+    if (
+      candidateNeutrals.length > 0 &&
+      !candidateNeutrals.some((c) => c.year === year && c.court === court && c.num === num)
+    ) {
+      return { score: 0, reason: 'conflicting neutral citation in source title/URL' };
+    }
+
     if (hay.includes(`[${year}] ${court} ${num}`) || hay.includes(`${year} ${court} ${num}`)) {
       score += 100;
       reasons.push('exact neutral citation in source title/URL');
-    } else if (
-      compactHay.includes(`${year}${court}${num}`) ||
-      (hay.includes(year) && hay.includes(court) && new RegExp(`\\b${num}\\b`).test(hay))
-    ) {
+    } else if (hasExactOrTupleMatch) {
       score += 75;
       reasons.push('year+court+number match');
     }
@@ -415,6 +493,10 @@ function scoreSourceForCitation(
         score += 35;
         reasons.push('case party name match');
       }
+    }
+
+    if (!hasExactOrTupleMatch) {
+      score = Math.min(score, 40);
     }
   } else if (citation.kind === 'reported_case') {
     const year = (citation.year || '').toLowerCase();
@@ -447,6 +529,29 @@ function scoreSourceForCitation(
       reasons.push(`official legal domain (${domain})`);
     }
   } else if (citation.kind === 'legislation') {
+    const citPin = extractLegislationPinpointComponents(citation.pinpoint || '');
+    const srcPin = extractLegislationPinpointComponents(rawHay);
+    const isActLevelSource = srcPin.schedule === '' && srcPin.part === '' && srcPin.section === '';
+
+    if (!isActLevelSource) {
+      if (srcPin.schedule !== '' && srcPin.schedule !== citPin.schedule) {
+        return { score: 0, reason: 'conflicting legislation schedule in source' };
+      }
+      if (
+        (srcPin.section !== '' && citPin.section !== '' && srcPin.section !== citPin.section) ||
+        (srcPin.part !== '' && citPin.part !== '' && srcPin.part !== citPin.part)
+      ) {
+        return { score: 0, reason: 'conflicting legislation part/section in source' };
+      }
+      if (
+        (citPin.part !== '' || citPin.section !== '') &&
+        ((srcPin.schedule !== '' && citPin.schedule === '') ||
+          (citPin.part !== '' && srcPin.part === '' && srcPin.section !== '' && citPin.section === ''))
+      ) {
+        return { score: 0, reason: 'conflicting legislation pinpoint scope in source' };
+      }
+    }
+
     const titleTokens = tokenize(citation.statuteTitle || '');
     const overlap = titleTokens.filter((t) => hay.includes(t)).length;
     const ratio = titleTokens.length > 0 ? overlap / titleTokens.length : 0;
