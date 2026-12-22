@@ -9,6 +9,8 @@ import {
   normalizeElementList,
 } from './searchEngine.ts';
 import { mergeSearchRunConfig } from '../lib/defaults.ts';
+import { generateContentWithTimeout } from './gemini.ts';
+import type { GoogleGenAI } from '@google/genai';
 import type { AustralianJurisdictionCode } from '../types/search.ts';
 
 test('buildCleanAuslawSearchQuery strips prompt boilerplate and extracts concise legal/factual + statute/jurisdiction cues', () => {
@@ -181,4 +183,53 @@ test('buildSearchDirectives appends mandatory googleSearch tool invocation direc
   });
   const withoutSearch = buildSearchDirectives(disabledCfg, 'Test legal discovery prompt');
   assert.ok(!/MANDATORY TOOL INVOCATION/i.test(withoutSearch));
+});
+
+test('generateContentWithTimeout aborts stalled promise, retries once on timeout, and succeeds when retry resolves', async () => {
+  let calls = 0;
+  let firstSignalAborted = false;
+
+  const fakeAi = {
+    models: {
+      generateContent: async (req: { config?: { abortSignal?: AbortSignal } }) => {
+        calls += 1;
+        if (calls === 1) {
+          return await new Promise((_resolve, reject) => {
+            req.config?.abortSignal?.addEventListener('abort', () => {
+              firstSignalAborted = true;
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          });
+        }
+        return { text: 'ok-after-retry' };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  const res = await generateContentWithTimeout(fakeAi, { model: 'gemini-3.1-flash-lite', contents: 'hi' }, 25, 10);
+  assert.equal(calls, 2);
+  assert.equal(firstSignalAborted, true);
+  assert.equal(res.text, 'ok-after-retry');
+});
+
+test('generateContentWithTimeout fails closed when both attempts time out', async () => {
+  let calls = 0;
+  const fakeAi = {
+    models: {
+      generateContent: async () => {
+        calls += 1;
+        return await new Promise(() => {
+          // Intentionally never resolves
+        });
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await assert.rejects(
+    () => generateContentWithTimeout(fakeAi, { model: 'gemini-3.1-flash-lite', contents: 'hi' }, 20, 5),
+    /timed out/i
+  );
+  assert.equal(calls, 2);
 });

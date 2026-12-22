@@ -1,6 +1,11 @@
 import crypto from 'crypto';
 import { Type } from '@google/genai';
-import { getGeminiClient, normalizeToGeminiSchema, resolveThinkingConfig } from './gemini.ts';
+import {
+  generateContentWithTimeout,
+  getGeminiClient,
+  normalizeToGeminiSchema,
+  resolveThinkingConfig,
+} from './gemini.ts';
 import {
   formatCustomToolCallAsQuery,
   runCustomApiFunctionCallingStage,
@@ -643,7 +648,7 @@ async function runStructuredExtractionStage(params: {
     },
   };
 
-  const structResp = await ai.models.generateContent(structRequest as any);
+  const structResp = await generateContentWithTimeout(ai, structRequest as any);
   const durationMs = Date.now() - startedAt;
   const tokens = extractUsageTokens(structResp.usageMetadata);
 
@@ -774,7 +779,7 @@ async function runEpistemicAuditStage(params: {
     },
   };
 
-  const auditResp = await ai.models.generateContent(auditRequest as any);
+  const auditResp = await generateContentWithTimeout(ai, auditRequest as any);
   const durationMs = Date.now() - startedAt;
   const tokens = extractUsageTokens(auditResp.usageMetadata);
 
@@ -909,7 +914,7 @@ async function runTerminologyDiscoveryStage(params: {
     },
   };
 
-  const resp = await ai.models.generateContent(discoveryRequest as any);
+  const resp = await generateContentWithTimeout(ai, discoveryRequest as any);
   const durationMs = Date.now() - startedAt;
   const tokens = extractUsageTokens(resp.usageMetadata);
 
@@ -1026,7 +1031,7 @@ async function runFollowUpGenerationStage(params: {
     },
   };
 
-  const resp = await ai.models.generateContent(followUpRequest as any);
+  const resp = await generateContentWithTimeout(ai, followUpRequest as any);
   const durationMs = Date.now() - startedAt;
   const tokens = extractUsageTokens(resp.usageMetadata);
 
@@ -1633,7 +1638,7 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
       },
     };
 
-    const planResp = await ai.models.generateContent(fanoutPlanRequest as any);
+    const planResp = await generateContentWithTimeout(ai, fanoutPlanRequest as any);
     const planDurationMs = Date.now() - planStart;
     const planTokens = extractUsageTokens(planResp.usageMetadata);
 
@@ -1689,7 +1694,7 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
             ...(typeof config.seed === 'number' ? { seed: config.seed } : {}),
           },
         };
-        const resp = await ai.models.generateContent(reqPayload as any);
+        const resp = await generateContentWithTimeout(ai, reqPayload as any);
         return {
           legName: leg.legName,
           durationMs: Date.now() - legStart,
@@ -1819,7 +1824,7 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
       config: stage1Config,
     };
 
-    let stage1Resp = await ai.models.generateContent(stage1Request as any);
+    let stage1Resp = await generateContentWithTimeout(ai, stage1Request as any);
     let stage1DurationMs = Date.now() - stage1Start;
     let serializedResp = JSON.parse(JSON.stringify(stage1Resp));
     let s1Tokens = extractUsageTokens(stage1Resp.usageMetadata);
@@ -1864,7 +1869,7 @@ Objective: ${resolvedPrompt}${strictFanoutInstruction}`,
         contents: `${hardDirective}\n\n${directivePrompt}`,
         config: stage1Config,
       };
-      const retryResp = await ai.models.generateContent(retryRequest as any);
+      const retryResp = await generateContentWithTimeout(ai, retryRequest as any);
       const retryDurationMs = Date.now() - retryStart;
       const retrySerialized = JSON.parse(JSON.stringify(retryResp));
       const retryTokens = extractUsageTokens(retryResp.usageMetadata);
@@ -2161,7 +2166,7 @@ EXCERPT: A short direct quote or factual paraphrase from the page (or "Not found
     },
   };
 
-  const response = await ai.models.generateContent(request as any);
+  const response = await generateContentWithTimeout(ai, request as any);
   const text = (response.text ?? '').trim();
 
   let status: UrlVerificationResult['status'] = 'unverified';

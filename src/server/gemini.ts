@@ -1,5 +1,10 @@
+import dns from 'node:dns';
+dns.setDefaultResultOrder('ipv4first');
+import { setTimeout as sleep } from 'node:timers/promises';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { SearchModelId, ThinkingLevelChoice } from '../types/search.ts';
+
+const GEMINI_REQUEST_TIMEOUT_MS = 75_000;
 
 let sharedClient: GoogleGenAI | null = null;
 let sharedBetaClient: GoogleGenAI | null = null;
@@ -14,6 +19,7 @@ export function getGeminiClient(): GoogleGenAI {
     sharedClient = new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY,
       httpOptions: {
+        timeout: GEMINI_REQUEST_TIMEOUT_MS,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -34,6 +40,7 @@ export function getDeepResearchGeminiClient(): GoogleGenAI {
       apiKey: process.env.GEMINI_API_KEY,
       apiVersion: 'v1beta',
       httpOptions: {
+        timeout: GEMINI_REQUEST_TIMEOUT_MS,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -41,6 +48,72 @@ export function getDeepResearchGeminiClient(): GoogleGenAI {
     });
   }
   return sharedBetaClient;
+}
+
+function isTransientTimeoutOrSocketError(error: unknown): boolean {
+  if (!error) return false;
+  const name = error instanceof Error ? error.name : String((error as { name?: unknown }).name || '');
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown }).message === 'string'
+        ? String((error as { message: string }).message)
+        : String(error);
+  const code =
+    typeof (error as { code?: unknown }).code === 'string'
+      ? String((error as { code: string }).code)
+      : '';
+  const combined = `${name} ${code} ${message}`;
+  return /AbortError|timed out|ETIMEDOUT|ECONNRESET|fetch failed/i.test(combined);
+}
+
+export async function generateContentWithTimeout(
+  ai: GoogleGenAI,
+  request: Record<string, any>,
+  timeoutMs = GEMINI_REQUEST_TIMEOUT_MS,
+  backoffMs = 1500
+): Promise<any> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reqWithSignal = {
+      ...request,
+      config: {
+        ...(request.config || {}),
+        abortSignal: controller.signal,
+      },
+    };
+
+    try {
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          const err = new Error(`Gemini generateContent timed out after ${timeoutMs}ms`);
+          err.name = 'AbortError';
+          reject(err);
+        }, timeoutMs);
+      });
+      return await Promise.race([
+        ai.models.generateContent(reqWithSignal as any),
+        timeoutPromise,
+      ]);
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0 && isTransientTimeoutOrSocketError(error)) {
+        if (backoffMs > 0) {
+          await sleep(backoffMs);
+        }
+        continue;
+      }
+      throw error;
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+  throw lastError;
 }
 
 export function resolveThinkingConfig(
