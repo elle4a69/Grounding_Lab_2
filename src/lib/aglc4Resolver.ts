@@ -226,6 +226,18 @@ const LEGISLATION_REGEX = new RegExp(
   `\\b([A-Z][A-Za-z0-9'&-]{0,30}(?:\\s+(?:of|and|the|for|in|on|to|with|by|at|or|as|a|an|\\([A-Za-z0-9\\s'&-]{1,45}\\)|[A-Z][A-Za-z0-9'&-]{0,30})){0,12}\\s+(?:Act|Code|Regulations?|Rules|Ordinance)\\s+(?:1[5-9]|20)\\d{2})\\s*\\((Cth|NSW|Vic|Qld|WA|SA|Tas|ACT|NT)\\)(?:\\s+(${LEGISLATION_PINPOINT_FIRST}${LEGISLATION_PINPOINT_CONT}))?|\\b(Australian\\s+Consumer\\s+Law)(?:\\s*\\((Cth)\\))?\\s+(${LEGISLATION_PINPOINT_FIRST}${LEGISLATION_PINPOINT_CONT})`,
   'g'
 );
+const LEADING_STATUTE_PREFIX_REGEX =
+  /^(?:Under|In|Per|See|Pursuant\s+to|Section\s+\d+[A-Za-z]?\s+of\s+the|Part\s+[A-Za-z0-9-]+\s+of\s+the|Division\s+[A-Za-z0-9-]+\s+of\s+the|Subdivision\s+[A-Za-z0-9-]+\s+of\s+the|Schedule\s+\d+[A-Za-z]?\s+of\s+the|The)\s+/i;
+
+function stripLeadingStatutePrefixes(rawTitle: string): string {
+  let title = rawTitle.replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 6; i++) {
+    const stripped = title.replace(LEADING_STATUTE_PREFIX_REGEX, '').trim();
+    if (stripped === title) break;
+    title = stripped;
+  }
+  return title;
+}
 
 function normalizeDomain(host: string): string {
   return host.toLowerCase().replace(/^www\./, '').trim();
@@ -332,7 +344,7 @@ export function parseAglc4Citations(text: string): ParsedAglc4Citation[] {
   LEGISLATION_REGEX.lastIndex = 0;
   while ((match = LEGISLATION_REGEX.exec(text)) !== null) {
     const raw = match[0].replace(/[.,;:]+$/, '');
-    const title = (match[1] || match[4] || '').replace(/\s+/g, ' ').trim();
+    const title = stripLeadingStatutePrefixes(match[1] || match[4] || '');
     const explicitJur = match[2] || match[5];
     const jur = explicitJur || 'Cth';
     const rawPinpoint = (match[3] || match[6] || '').replace(/[.,;:]+$/, '').trim();

@@ -247,6 +247,33 @@ test('generateContentWithTimeout fails closed when both attempts time out', asyn
   assert.equal(calls, 2);
 });
 
+test('generateContentWithTimeout respects maxAttempts=1 without retrying and clamps <=0 to 1', async () => {
+  let calls = 0;
+  const fakeAi = {
+    models: {
+      generateContent: async () => {
+        calls += 1;
+        return await new Promise(() => {
+          // Intentionally never resolves
+        });
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await assert.rejects(
+    () => generateContentWithTimeout(fakeAi, { model: 'gemini-3.1-flash-lite', contents: 'hi' }, 20, 5, 1),
+    /timed out/i
+  );
+  assert.equal(calls, 1);
+
+  calls = 0;
+  await assert.rejects(
+    () => generateContentWithTimeout(fakeAi, { model: 'gemini-3.1-flash-lite', contents: 'hi' }, 20, 5, 0),
+    /timed out/i
+  );
+  assert.equal(calls, 1);
+});
+
 test('stripAuslawLeadsForSearchRetry strips local AusLaw :9025 citator leads without altering original prompt or trailing directives', () => {
   const original = [
     'Research Question: Negligence claim with statutory overlay.',
@@ -647,4 +674,33 @@ test('buildLegalDiscoveryPromptSections requires disclaimers/exclusion clauses, 
   assert.match(sections, /pecuniary adjustments for installation\/retrofit\/use/i);
   assert.match(sections, /statutory accessorial \/ officer involvement liability/i);
   assert.match(sections, /statutory strict-liability vs fault-based or scienter UK\/US divergences/i);
+});
+
+test('buildLegalDiscoveryPromptSections enforces statutory ledger interaction, common_law collateral warranty, and equity fact-specific bars', () => {
+  const statutorySections = buildLegalDiscoveryPromptSections({
+    question: 'Statutory ancillary variation and voiding orders.',
+    claimType: 'statutory',
+    jurisdictionCode: 'cth',
+    jurisdictionDisplay: 'Commonwealth of Australia',
+  }).join('\n');
+  assert.match(statutorySections, /discretionary statutory ancillary\/variation\/voiding remedies/i);
+  assert.match(statutorySections, /quantifiedLedgerApplication MUST state the concrete interaction/i);
+
+  const commonLawSections = buildLegalDiscoveryPromptSections({
+    question: 'Pre-contractual assurances preceding a written commercial contract.',
+    claimType: 'common_law',
+    jurisdictionCode: 'vic',
+    jurisdictionDisplay: 'Victoria',
+  }).join('\n');
+  assert.match(commonLawSections, /collateral contract \/ collateral warranty/i);
+  assert.match(commonLawSections, /entire-agreement clauses/i);
+
+  const equitySections = buildLegalDiscoveryPromptSections({
+    question: 'Equitable rescission and bars.',
+    claimType: 'equity',
+    jurisdictionCode: 'nsw',
+    jurisdictionDisplay: 'New South Wales',
+  }).join('\n');
+  assert.match(equitySections, /fact-specific evaluation of equitable (?:rescission )?bars/i);
+  assert.match(equitySections, /verified authorities in keyAuthorities\[\]/i);
 });

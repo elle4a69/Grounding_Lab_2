@@ -90,10 +90,12 @@ export async function generateContentWithTimeout(
   ai: GoogleGenAI,
   request: Record<string, any>,
   timeoutMs = GEMINI_REQUEST_TIMEOUT_MS,
-  backoffMs = 1500
+  backoffMs = 1500,
+  maxAttempts = 2
 ): Promise<any> {
+  const attempts = Math.max(1, Math.floor(maxAttempts));
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reqWithSignal = {
@@ -119,7 +121,7 @@ export async function generateContentWithTimeout(
       ]);
     } catch (error) {
       lastError = error;
-      if (attempt === 0 && isTransientTimeoutOrSocketError(error)) {
+      if (attempt + 1 < attempts && isTransientTimeoutOrSocketError(error)) {
         if (backoffMs > 0) {
           await sleep(backoffMs);
         }

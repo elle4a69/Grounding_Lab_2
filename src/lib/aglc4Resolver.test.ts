@@ -242,3 +242,26 @@ test('resolveAglc4Citations rejects conflicting legislation Schedule/Part/Sectio
   assert.ok(partViaLanding?.resolved && partViaLanding.isGovAu, 'Act-level .gov.au landing page preserved for Part VIA');
   assert.ok(sch2Landing?.resolved && sch2Landing.isGovAu, 'Act-level .gov.au landing page preserved for Schedule 2, s 18');
 });
+
+test('parseAglc4Citations strips leading prose prepositions and structural container prefixes iteratively', () => {
+  const sample = [
+    'Under Part VIA of the Competition and Consumer Act 2010 (Cth), proportionate liability applies.',
+    'Pursuant to Schedule 2 of the Competition and Consumer Act 2010 (Cth) s 18, misleading conduct is prohibited.',
+    'Section 140 of the Evidence Act 1995 (NSW) governs the civil standard of proof.',
+    'In Division 2 of the Corporations Act 2001 (Cth), directors owe statutory duties.',
+    'See the Civil Liability Act 2002 (NSW) s 5B.',
+  ].join(' ');
+
+  const parsed = parseAglc4Citations(sample).filter((c) => c.kind === 'legislation');
+  assert.equal(parsed.length, 5);
+  assert.equal(parsed[0].statuteTitle, 'Competition and Consumer Act 2010');
+  assert.equal(parsed[0].normalized, 'Competition and Consumer Act 2010 (Cth)');
+  assert.equal(parsed[1].statuteTitle, 'Competition and Consumer Act 2010');
+  assert.equal(parsed[1].normalized, 'Competition and Consumer Act 2010 (Cth) s 18');
+  assert.equal(parsed[2].statuteTitle, 'Evidence Act 1995');
+  assert.equal(parsed[2].normalized, 'Evidence Act 1995 (NSW)');
+  assert.equal(parsed[3].statuteTitle, 'Corporations Act 2001');
+  assert.equal(parsed[3].normalized, 'Corporations Act 2001 (Cth)');
+  assert.equal(parsed[4].statuteTitle, 'Civil Liability Act 2002');
+  assert.equal(parsed[4].normalized, 'Civil Liability Act 2002 (NSW) s 5B');
+});

@@ -96,6 +96,9 @@ const BOILERPLATE_PARAGRAPH_PATTERNS: RegExp[] = [
   /^https?:\/\/\S+$/i,
 ];
 
+const PROCEDURAL_DEPRIORITIZE_PATTERN =
+  /\b(?:High Court Rules|notice of contention|special leave|costs of the appeal|Rule\s+\d+\.\d+)/i;
+
 /**
  * Selects the first substantive judgment paragraph from JADE paragraphs,
  * filtering out OCR/editorial/citator header boilerplate lines and preferring
@@ -127,27 +130,37 @@ export function selectSubstantiveParagraph(
 
   if (substantive.length === 0) return undefined;
 
+  const nonProcedural = substantive.filter((p) => !PROCEDURAL_DEPRIORITIZE_PATTERN.test(p));
+
   const normalizedTerms = keyTerms
     .map((t) => coerceTrimmedString(t).toLowerCase())
     .filter((t) => t.length >= 3);
   if (normalizedTerms.length > 0) {
-    let bestPara: string | undefined;
-    let bestScore = 0;
-    for (const para of substantive) {
-      const lower = para.toLowerCase();
-      let score = 0;
-      for (const term of normalizedTerms) {
-        if (lower.includes(term)) score += 1;
+    const findBestMatch = (candidates: string[]): string | undefined => {
+      let bestPara: string | undefined;
+      let bestScore = 0;
+      for (const para of candidates) {
+        const lower = para.toLowerCase();
+        let score = 0;
+        for (const term of normalizedTerms) {
+          if (lower.includes(term)) score += 1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestPara = para;
+        }
       }
-      if (score > bestScore) {
-        bestScore = score;
-        bestPara = para;
-      }
-    }
-    if (bestPara) return bestPara;
+      return bestPara;
+    };
+
+    const bestDoctrinal = findBestMatch(nonProcedural);
+    if (bestDoctrinal) return bestDoctrinal;
+
+    const bestAny = findBestMatch(substantive);
+    if (bestAny) return bestAny;
   }
 
-  return substantive[0];
+  return nonProcedural[0] ?? substantive[0];
 }
 
 export function isJadeSearchResultsUrl(url?: string): boolean {
@@ -1124,7 +1137,7 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     });
   }
 
-  // 3. Helper for element-level verifiedAuthorities[] (with Post-Citator Doctrinal Coherence Guard)
+  // 3. Helper for element-level verifiedAuthorities[] (with Post-Citator Doctrinal Coherence Guard & JADE dedupe)
   const filterElementAuthorities = (
     auths: VerifiedAuthorityRef[],
     sourceField: string,
@@ -1132,6 +1145,42 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
     elementMeta?: { label?: string; legalTest?: string; standardOfProof?: string }
   ): VerifiedAuthorityRef[] => {
     const kept: VerifiedAuthorityRef[] = [];
+    const seenIndexByKey = new Map<string, number>();
+
+    const buildDedupeKey = (entry: VerifiedAuthorityRef): string | undefined => {
+      const jadeId = coerceTrimmedString(entry.jadeArticleId);
+      if (jadeId) return `jade:${jadeId}`;
+      const normUrl = coerceTrimmedString(entry.verifiedUrl).toLowerCase().replace(/\/+$/, '');
+      if (normUrl) return `url:${normUrl}`;
+      return undefined;
+    };
+
+    const mergeRicherAuthority = (
+      existing: VerifiedAuthorityRef,
+      incoming: VerifiedAuthorityRef
+    ): VerifiedAuthorityRef => {
+      const existingExcerpt = coerceTrimmedString(existing.pinpointExcerpt);
+      const incomingExcerpt = coerceTrimmedString(incoming.pinpointExcerpt);
+      const preferIncoming =
+        (incomingExcerpt.length > 0 && existingExcerpt.length === 0) ||
+        (incomingExcerpt.length > existingExcerpt.length && existingExcerpt.length > 0) ||
+        (incomingExcerpt.length === existingExcerpt.length &&
+          Boolean(incoming.citatorVerified) &&
+          !existing.citatorVerified);
+      const primary = preferIncoming ? incoming : existing;
+      const secondary = preferIncoming ? existing : incoming;
+      return {
+        ...secondary,
+        ...primary,
+        pinpointExcerpt: primary.pinpointExcerpt || secondary.pinpointExcerpt,
+        judicialTreatment: primary.judicialTreatment || secondary.judicialTreatment,
+        bindingStatus: primary.bindingStatus || secondary.bindingStatus,
+        verifiedUrl: primary.verifiedUrl || secondary.verifiedUrl,
+        jadeArticleId: primary.jadeArticleId || secondary.jadeArticleId,
+        courtLevel: primary.courtLevel || secondary.courtLevel,
+      };
+    };
+
     for (const ref of auths || []) {
       const evalRes = evaluateAuthority(ref.citation, ref.caseName, ref.courtLevel);
       if (!evalRes.verified) {
@@ -1191,8 +1240,7 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
         }
       }
 
-      verifiedCount += 1;
-      kept.push({
+      const candidate: VerifiedAuthorityRef = {
         ...ref,
         citation:
           evalRes.canonicalCitation &&
@@ -1206,7 +1254,20 @@ export function quarantineAndEnrichDiscoveryPayload(params: {
         judicialTreatment: evalRes.judicialTreatment,
         bindingStatus: evalRes.bindingStatus,
         pinpointExcerpt: evalRes.pinpointExcerpt,
-      });
+      };
+
+      const dedupeKey = buildDedupeKey(candidate);
+      if (dedupeKey && seenIndexByKey.has(dedupeKey)) {
+        const existingIdx = seenIndexByKey.get(dedupeKey)!;
+        kept[existingIdx] = mergeRicherAuthority(kept[existingIdx], candidate);
+        continue;
+      }
+
+      verifiedCount += 1;
+      if (dedupeKey) {
+        seenIndexByKey.set(dedupeKey, kept.length);
+      }
+      kept.push(candidate);
     }
     return kept;
   };
@@ -1523,6 +1584,11 @@ export function sanitizeQuarantinedAuthoritiesFromPayload(
     }
     out = out.replace(/__STATUTE_PROTECT_(\d+)__/g, (_, idx) => protectedStatutes[Number(idx)] || '');
     return out
+      .replace(
+        /\(\s*(?:(?:First|Second|Third)\s+)?(?:Limb|Rule|Branch|Principle|Test|Doctrine)\s+of[\s,;:-]*\)/gi,
+        ' '
+      )
+      .replace(/\(\s*(?:of|in|under|per|by)[\s,;:-]*\)/gi, ' ')
       .replace(/\(\s*[,;:\s]*\)/g, ' ')
       .replace(/\(\s*;\s*/g, '(')
       .replace(/\s*;\s*\)/g, ')')

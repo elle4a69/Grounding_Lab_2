@@ -2275,3 +2275,108 @@ test('quarantineAndEnrichDiscoveryPayload reconciles resolvedCitations against c
   assert.equal(rc[0].isOfficialDomain, true);
   assert.equal(rc[0].source?.uri, 'https://jade.io/article/67123');
 });
+
+test('selectSubstantiveParagraph deprioritizes procedural rules, special leave, notice of contention, and costs paragraphs', () => {
+  const paragraphs = [
+    {
+      text: 'The respondent filed a notice of contention under Rule 42.08 of the High Court Rules seeking special leave and costs of the appeal regarding fiduciary duty.',
+    },
+    {
+      text: 'A fiduciary must not obtain any unauthorised benefit from the relationship or place themselves in a position of conflict.',
+    },
+  ];
+  const selected = selectSubstantiveParagraph(paragraphs, ['fiduciary', 'appeal']);
+  assert.ok(selected?.includes('unauthorised benefit'));
+
+  const noTermsSelected = selectSubstantiveParagraph(paragraphs, []);
+  assert.ok(noTermsSelected?.includes('unauthorised benefit'));
+});
+
+test('quarantineAndEnrichDiscoveryPayload strips dangling parentheticals after scrubbing quarantined case names and deduplicates element authorities by jadeArticleId', () => {
+  const citatorMap = new Map<string, CitatorCheckEvidence>([
+    [
+      '[2007] hca 22',
+      {
+        citation: '[2007] HCA 22',
+        caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+        citatorVerified: true,
+        judicialTreatment: 'followed',
+        verifiedUrl: 'https://jade.io/article/67123',
+        jadeArticleId: '67123',
+        court: 'HCA',
+      },
+    ],
+    [
+      '(2007) 230 clr 89',
+      {
+        citation: '(2007) 230 CLR 89',
+        caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+        citatorVerified: true,
+        judicialTreatment: 'followed',
+        verifiedUrl: 'https://jade.io/article/67123',
+        jadeArticleId: '67123',
+        court: 'HCA',
+        pinpointExcerpt: 'Knowing receipt requires notice of a breach of fiduciary duty.',
+      },
+    ],
+  ]);
+
+  const payload = makeSampleDiscoveryPayload();
+  payload.causesOfAction = [
+    {
+      id: 'COA-001',
+      name: 'Accessorial Liability (Second Limb of Barnes v Addy)',
+      category: 'common_law',
+      jurisdiction: 'nsw',
+      elements: [
+        {
+          elementKey: 'ELM-001',
+          label: 'Knowing Receipt (Second Limb of Barnes v Addy)',
+          legalTest: 'Receipt of trust property with knowledge of breach.',
+          burdenOfProof: 'plaintiff',
+          standardOfProof: 'balance_of_probabilities',
+          requiredFactualPredicate: 'Property received with notice.',
+          verifiedAuthorities: [
+            {
+              citation: '[2007] HCA 22',
+              caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+              citatorVerified: false,
+              judicialTreatment: 'followed',
+              bindingStatus: 'persuasive',
+            },
+            {
+              citation: '(2007) 230 CLR 89',
+              caseName: 'Farah Constructions Pty Ltd v Say-Dee Pty Ltd',
+              citatorVerified: false,
+              judicialTreatment: 'followed',
+              bindingStatus: 'persuasive',
+            },
+            {
+              citation: '(1874) LR 9 Ch App 244',
+              caseName: 'Barnes v Addy',
+              citatorVerified: false,
+              judicialTreatment: 'followed',
+              bindingStatus: 'persuasive',
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const res = quarantineAndEnrichDiscoveryPayload({
+    payload,
+    targetJurisdiction: 'nsw',
+    resolvedCitations: [],
+    sources: [],
+    citatorEvidenceMap: citatorMap,
+  });
+
+  const coa = res.payload.causesOfAction[0];
+  assert.equal(coa.elements[0].label, 'Knowing Receipt');
+  assert.equal(coa.elements[0].verifiedAuthorities.length, 1);
+  assert.equal(
+    coa.elements[0].verifiedAuthorities[0].pinpointExcerpt,
+    'Knowing receipt requires notice of a breach of fiduciary duty.'
+  );
+});
