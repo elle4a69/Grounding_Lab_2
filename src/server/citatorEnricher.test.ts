@@ -1410,3 +1410,17 @@ test('sanitizeQuarantinedAuthoritiesFromPayload scrubs genuinely quarantined aut
   assert.equal(sanitized.quarantinedCitations.length, 2);
   assert.equal(sanitized.coverageGaps.length, 1);
 });
+
+test('AuslawApiClient.health keeps injected mock fetchImpl isolated without shared caching', async () => {
+  let calls = 0;
+  const mockFetch: typeof fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ ok: calls === 1 }), { status: calls === 1 ? 200 : 503 });
+  };
+  const client = new AuslawApiClient({ baseUrl: 'http://127.0.0.1:9025', timeoutMs: 5000 }, mockFetch);
+  const first = await client.health();
+  const second = await client.health();
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, false);
+  assert.equal(calls, 2);
+});

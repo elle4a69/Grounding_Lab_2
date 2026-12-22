@@ -211,6 +211,10 @@ export function isAuslawAdapterConfigured(): boolean {
   return Boolean(resolveAuslawConfig());
 }
 
+const AUSLAW_HEALTH_CACHE_TTL_MS = 10_000;
+const inFlightHealthChecks = new Map<string, Promise<AuslawHealthResult>>();
+const positiveHealthCache = new Map<string, { expiresAt: number; result: AuslawHealthResult }>();
+
 export class AuslawApiClient {
   private readonly config: AuslawClientConfig;
   private readonly fetchImpl: typeof fetch;
@@ -300,18 +304,56 @@ export class AuslawApiClient {
   }
 
   // 1. GET /health
-  async health(timeoutMs = 2500): Promise<AuslawHealthResult> {
-    const res = await this.requestJson<Record<string, unknown>>('GET', VERIFIED_AUSLAW_9025_ROUTES.health, undefined, timeoutMs);
-    return {
-      ok: res.ok,
-      configured: true,
-      reachable: res.ok,
-      baseUrl: this.config.baseUrl,
-      statusCode: res.status || undefined,
-      latencyMs: res.latencyMs,
-      details: res.data,
-      error: res.error,
+  async health(timeoutMs = 8000): Promise<AuslawHealthResult> {
+    const useSharedCache = this.fetchImpl === fetch;
+    const cacheKey = this.config.baseUrl;
+
+    if (useSharedCache) {
+      const cached = positiveHealthCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.result;
+      }
+      const inFlight = inFlightHealthChecks.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
+    }
+
+    const runCheck = async (): Promise<AuslawHealthResult> => {
+      const res = await this.requestJson<Record<string, unknown>>(
+        'GET',
+        VERIFIED_AUSLAW_9025_ROUTES.health,
+        undefined,
+        timeoutMs
+      );
+      const result: AuslawHealthResult = {
+        ok: res.ok,
+        configured: true,
+        reachable: res.ok,
+        baseUrl: this.config.baseUrl,
+        statusCode: res.status || undefined,
+        latencyMs: res.latencyMs,
+        details: res.data,
+        error: res.error,
+      };
+      if (useSharedCache && result.ok) {
+        positiveHealthCache.set(cacheKey, {
+          expiresAt: Date.now() + AUSLAW_HEALTH_CACHE_TTL_MS,
+          result,
+        });
+      }
+      return result;
     };
+
+    if (!useSharedCache) {
+      return runCheck();
+    }
+
+    const promise = runCheck().finally(() => {
+      inFlightHealthChecks.delete(cacheKey);
+    });
+    inFlightHealthChecks.set(cacheKey, promise);
+    return promise;
   }
 
   // 2. POST /api/cases/search
