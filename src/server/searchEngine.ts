@@ -3739,7 +3739,7 @@ export function buildLegalDiscoveryPromptSections(params: {
     common_law:
       'PILLAR PURITY: Focus strictly on common-law causes of action (causesOfAction[] with category: "common_law" | "contract" | "tort" | "restitution"). FORBID emitting category: "statutory" causes in causesOfAction[] (statutes modifying common-law claims belong in statutoryOverlays[] only). Decompose distinct contractual (express terms/warranties/milestones, and explicitly evaluate collateral contract / collateral warranty—promissory intent vs mere representation, consistency with the main contract, and interaction with entire-agreement clauses—whenever pre-contractual performance assurances precede a written commercial contract), tortious (deceit/fraudulent misrepresentation where scienter/knowledge conflicts exist, negligent misstatement/negligence), and restitutionary theories raised by the fact summary into multi-element (2-4 elements) specs, alongside precedentLineage[] and jurisdictionalDivergences[].',
     equity:
-      'Focus on equitableInterests[] (personal/proprietary/hybrid), explicitly evaluating equitable rescission ab initio (fraudulent or innocent inducement, substantial restitutio in integrum with pecuniary allowances, affirmation/election bars) alongside equitable estoppel, fiduciary/accessorial liability, unconscionable dealing, and personal vs proprietary equitable remedies warranted by the facts, precedentLineage[] in exclusive/concurrent equitable jurisdiction, equitableBarsAndDefences[] (requiring fact-specific evaluation of affirmation/election by continued use or delay, impossibility of restitutio in integrum & pecuniary adjustments, and laches referencing concrete facts/dates from factSummary and verified authorities in keyAuthorities[]), remediesAndPriorities[] (including election between personal and proprietary relief), and briginshaw_s140_2 where dishonesty/fraud is alleged.',
+      'PILLAR PURITY: Focus strictly on equitableInterests[] (personal/proprietary/hybrid) and exclusive/concurrent equitable doctrine. FORBID emitting category: "statutory" causes in causesOfAction[] (statutes modifying or interacting with equitable claims belong in statutoryOverlays[] only). Explicitly evaluate equitable rescission ab initio (including partial rescission where justice requires setting aside only part of a transaction, substantial restitutio in integrum with pecuniary allowances, and affirmation/election/laches bars) alongside equitable estoppel, fiduciary/accessorial liability, unconscionable dealing, and personal vs proprietary equitable remedies warranted by the facts, precedentLineage[], equitableBarsAndDefences[], remediesAndPriorities[] (including election between personal and proprietary relief), and briginshaw_s140_2 where dishonesty/fraud is alleged.',
     mixed:
       'Cover both statutory causes of action (category: "statutory", including primary/sibling prohibitions, accessorial liability, ancillary variation/voiding orders, interest, and tax/GST overlays where raised) and concurrent/alternative common-law or equitable claims (contract, tort, restitution, equitableInterests[] including equitable rescission ab initio where raised), mapping concurrentOrAlternativeTo[] and statutory/equitable/common-law interplay.',
   };
@@ -3839,11 +3839,6 @@ const AUSTRALIAN_DOCTRINAL_SEARCH_CUES: DoctrinalSearchCue[] = [
   {
     pillars: ['common_law', 'mixed'],
     cue: /\b(?:deceit|fraudulent\s+misrepresentation|fraud|scienter|reckless(?:ly)?|dishonest)\b/i,
-    query: 'deceit fraudulent misrepresentation damages',
-  },
-  {
-    pillars: ['common_law', 'mixed'],
-    cue: /\b(?:deceit|fraudulent\s+misrepresentation|fraud|scienter|reckless(?:ly)?|dishonest)\b/i,
     query: 'deceit fraudulent misrepresentation scienter damages',
   },
   {
@@ -3859,12 +3854,7 @@ const AUSTRALIAN_DOCTRINAL_SEARCH_CUES: DoctrinalSearchCue[] = [
   // Equity
   {
     pillars: ['equity', 'mixed'],
-    cue: /\b(?:rescission|rescind|restitutio|ab\s+initio|fraudulent\s+inducement|misrepresentation)\b/i,
-    query: 'equitable rescission restitutio integrum',
-  },
-  {
-    pillars: ['equity', 'mixed'],
-    cue: /\b(?:rescission|partial\s+rescission|rescind|restitutio(?:\s+in\s+integrum)?|ab\s+initio|fraudulent\s+inducement)\b/i,
+    cue: /\b(?:rescission|partial\s+rescission|rescind|restitutio(?:\s+in\s+integrum)?|ab\s+initio|fraudulent\s+inducement|misrepresentation)\b/i,
     query: 'equitable rescission restitutio in integrum partial rescission',
   },
   {
@@ -3900,8 +3890,8 @@ const AUSTRALIAN_DOCTRINAL_SEARCH_CUES: DoctrinalSearchCue[] = [
   },
   {
     pillars: ['statutory', 'mixed'],
-    cue: /\b(?:accessorial|involved\s+in|knowing(?:ly)?\s+concerned|actual\s+knowledge|essential\s+elements|misleading\s+conduct)\b/i,
-    query: 'misleading conduct accessorial actual knowledge',
+    cue: /\b(?:damages|compensation|diminution|actual\s+value|true\s+value|loss\s+assessment|misleading\s+conduct)\b/i,
+    query: 'misleading conduct damages diminution value assessment',
   },
   {
     pillars: ['statutory', 'mixed'],

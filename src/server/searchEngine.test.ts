@@ -159,7 +159,10 @@ test('buildLegalDiscoveryPromptSections enforces pillar purity, multi-jurisdicti
     jurisdictionCode: 'nsw',
     jurisdictionDisplay: 'New South Wales',
   }).join('\n');
+  assert.match(equitySections, /PILLAR PURITY: Focus strictly on equitableInterests\[\]/i);
+  assert.match(equitySections, /FORBID emitting category: "statutory"/i);
   assert.match(equitySections, /equitable rescission ab initio/i);
+  assert.match(equitySections, /partial rescission/i);
   assert.match(equitySections, /restitutio in integrum/i);
 
   const statutorySections = buildLegalDiscoveryPromptSections({
@@ -727,11 +730,12 @@ test('buildLegalDiscoveryPromptSections distinguishes collateral-warranty vs sta
   assert.ok(clQueries.some((q) => /collateral contract inconsistency entire agreement/i.test(q)));
 
   const statQueries = buildFocusedDoctrinalSearchQueries(
-    'Assess statutory misleading conduct and accessorial liability.',
-    'Director had actual knowledge of essential elements and was knowingly concerned in the contravention.',
+    'Assess statutory misleading conduct, damages diminution, and accessorial liability.',
+    'Director was involved in misleading conduct causing diminution in true value and damages.',
     'statutory'
   );
-  assert.ok(statQueries.some((q) => /misleading conduct accessorial actual knowledge/i.test(q)));
+  assert.ok(statQueries.some((q) => /accessorial liability involved contravention/i.test(q)));
+  assert.ok(statQueries.some((q) => /misleading conduct damages diminution value assessment/i.test(q)));
 });
 
 test('buildLegalDiscoveryPromptSections requires element-level verifiedAuthorities and generates deceit and partial rescission cues', () => {
