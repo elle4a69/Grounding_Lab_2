@@ -4078,7 +4078,7 @@ export async function executeLegalDiscovery(params: LegalDiscoveryParams): Promi
     if (!auslawClient) {
       auslawHealthError = 'AUSLAW_API_BASE_URL is invalid or blocked by SSRF/loopback policy.';
     } else {
-      const health = await auslawClient.health(2500);
+      const health = await auslawClient.health();
       auslawReachable = health.reachable;
       auslawHealthError = health.error;
     }
