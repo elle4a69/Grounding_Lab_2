@@ -85,35 +85,32 @@ export async function persistRunForRequest(
   record: SearchRunRecord,
   options?: { executionModeOverride?: string; fallbackLabel?: string }
 ): Promise<boolean> {
-  if (!isDatabaseConfigured()) return false;
   const autoPersistMachine = process.env.AUTO_PERSIST_MACHINE_RUNS !== 'false';
   const principal =
     req.user || (autoPersistMachine ? resolveWorkspacePrincipal(req, options?.fallbackLabel) : null);
   if (!principal) return false;
-
-  try {
-    await saveSearchRunForUser(
-      principal.uid,
-      principal.email || 'machine@grounding-lab.local',
-      principal.name || 'Machine Controller',
-      {
-        id: record.id,
-        parentRunId: record.parentRunId ?? null,
-        title: record.title,
-        configFingerprint: record.configFingerprint,
-        model: record.config.model,
-        executionMode: options?.executionModeOverride || record.config.searchDepth,
-        prompt: record.resolvedPrompt,
-        configJson: record.config,
-        resultJson: record,
-        durationMs: record.durationMs,
-      }
-    );
-    return true;
-  } catch (dbErr) {
-    console.error('Non-fatal Postgres run persistence warning:', dbErr);
-    return false;
+  if (!isDatabaseConfigured()) {
+    throw new Error('PostgreSQL database is not configured; cannot persist search run.');
   }
+
+  await saveSearchRunForUser(
+    principal.uid,
+    principal.email || 'machine@grounding-lab.local',
+    principal.name || 'Machine Controller',
+    {
+      id: record.id,
+      parentRunId: record.parentRunId ?? null,
+      title: record.title,
+      configFingerprint: record.configFingerprint,
+      model: record.config.model,
+      executionMode: options?.executionModeOverride || record.config.searchDepth,
+      prompt: record.resolvedPrompt,
+      configJson: record.config,
+      resultJson: record,
+      durationMs: record.durationMs,
+    }
+  );
+  return true;
 }
 
 export const MCP_TOOL_DEFINITIONS = [
@@ -500,6 +497,19 @@ async function callMcpTool(
       },
     };
 
+    const rawSeedUrls = Array.isArray(args.seedUrls) ? args.seedUrls.map(String) : [];
+    const validatedSeedUrls: string[] = [];
+    for (const rawUrl of rawSeedUrls) {
+      const check = isSafePublicHttpUrl(rawUrl);
+      if (!check.ok) {
+        return makeToolResult(
+          { error: `Invalid seedUrl (${rawUrl}): ${check.error || 'disallowed URL'}` },
+          true
+        );
+      }
+      validatedSeedUrls.push(check.url);
+    }
+
     const config = mergeSearchRunConfig(
       {
         prompt: query,
@@ -511,8 +521,8 @@ async function callMcpTool(
         blockedDomains: Array.isArray(args.excludedDomains) ? args.excludedDomains.map(String) : [],
         strictDomains: typeof args.strictDomains === 'boolean' ? args.strictDomains : false,
         strictCitations: typeof args.strictCitations === 'boolean' ? args.strictCitations : true,
-        seedUrls: Array.isArray(args.seedUrls) ? args.seedUrls.map(String) : [],
-        enableUrlContext: Array.isArray(args.seedUrls) && args.seedUrls.length > 0,
+        seedUrls: validatedSeedUrls,
+        enableUrlContext: validatedSeedUrls.length > 0,
         ...(args.model && VALID_SEARCH_MODELS.includes(args.model as SearchModelId)
           ? { model: args.model as SearchModelId }
           : {}),

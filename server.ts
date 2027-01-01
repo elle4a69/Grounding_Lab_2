@@ -39,6 +39,7 @@ import {
 import {
   clearChatSessionForUser,
   createDeepResearchJob,
+  DatabaseUnavailableError,
   deleteBenchmarkRun,
   deletePlaybookForUser,
   deleteSearchRunForUser,
@@ -60,10 +61,11 @@ import {
   runStandardsBenchmarkSuite,
 } from './src/server/benchmarkSuite.ts';
 import {
+  authenticateUpgradeRequest,
   AuthRequest,
   getMachineUserIdentity,
   isMachineApiKeyConfigured,
-  optionalAuth,
+  requireAuth,
   resolveWorkspacePrincipal,
 } from './src/middleware/auth.ts';
 import {
@@ -94,6 +96,54 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
+function validateSeedUrlsList(seedUrls: unknown): { ok: true; urls: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(seedUrls) || seedUrls.length === 0) {
+    return { ok: true, urls: [] };
+  }
+  const validated: string[] = [];
+  for (const raw of seedUrls) {
+    const check = isSafePublicHttpUrl(String(raw));
+    if (!check.ok) {
+      return { ok: false, error: `Invalid seedUrl (${String(raw)}): ${check.error || 'disallowed URL'}` };
+    }
+    validated.push(check.url);
+  }
+  return { ok: true, urls: validated };
+}
+
+function isAllowedWsOrigin(originHeader: string | undefined, hostHeader: string | undefined): boolean {
+  if (!originHeader) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  const publicUrl = (process.env.PUBLIC_APP_URL || '').trim();
+  if (publicUrl) {
+    try {
+      if (parsed.origin === new URL(publicUrl).origin) return true;
+    } catch {
+      // Ignore malformed PUBLIC_APP_URL
+    }
+  }
+  if (hostHeader && parsed.host === hostHeader) {
+    return true;
+  }
+  return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
+}
+
+function sendErrorResponse(res: express.Response, error: unknown, fallbackMessage: string) {
+  if (error instanceof DatabaseUnavailableError || (error as { statusCode?: number })?.statusCode === 503) {
+    return res.status(503).json({ error: error instanceof Error ? error.message : 'Service unavailable.' });
+  }
+  const msg = error instanceof Error ? error.message : fallbackMessage;
+  return res.status(500).json({ error: msg || fallbackMessage });
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
@@ -108,7 +158,7 @@ async function startServer() {
       service: 'grounding-lab',
       timestamp: new Date().toISOString(),
       machineAuthConfigured: isMachineApiKeyConfigured(),
-      deepResearchPersistence: isDatabaseConfigured() ? 'postgres' : 'memory',
+      deepResearchPersistence: isDatabaseConfigured() ? 'postgres' : 'unconfigured',
       database,
       auslawAdapter,
       mcpEndpoint: '/mcp',
@@ -118,14 +168,14 @@ async function startServer() {
   // =========================================================================
   // Stateless Streamable HTTP MCP Endpoint (NEXUS / LangGraph / MCP Clients)
   // =========================================================================
-  app.post('/mcp', optionalAuth, handleMcpPost);
-  app.get('/mcp', optionalAuth, handleMcpGet);
-  app.delete('/mcp', optionalAuth, handleMcpDelete);
+  app.post('/mcp', requireAuth, handleMcpPost);
+  app.get('/mcp', requireAuth, handleMcpGet);
+  app.delete('/mcp', requireAuth, handleMcpDelete);
 
   // =========================================================================
   // Cloud SQL Persistence Routes (Works without sign-in; isolated per user when signed in)
   // =========================================================================
-  app.get('/api/runs', optionalAuth, async (req: AuthRequest, res) => {
+  app.get('/api/runs', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:workspace');
       if (!principal) {
@@ -139,7 +189,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/runs', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/runs', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:workspace');
       if (!principal) {
@@ -172,7 +222,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/runs/:id', optionalAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/runs/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:workspace');
       if (!principal) {
@@ -187,7 +237,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/playbooks', optionalAuth, async (req: AuthRequest, res) => {
+  app.get('/api/playbooks', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:workspace');
       if (!principal) {
@@ -217,7 +267,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/playbooks', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/playbooks', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:workspace');
       if (!principal) {
@@ -261,7 +311,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/playbooks/:id', optionalAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/playbooks/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:workspace');
       if (!principal) {
@@ -279,11 +329,11 @@ async function startServer() {
   // =========================================================================
   // Custom Legal / External API Server Adapter Status & LLM Docs Endpoint
   // =========================================================================
-  app.get('/api/custom-api/status', (_req, res) => {
+  app.get('/api/custom-api/status', requireAuth, (_req, res) => {
     res.json(getCustomApiServerStatus());
   });
 
-  app.get('/api/docs/llm', (req, res) => {
+  app.get('/api/docs/llm', requireAuth, (req, res) => {
     const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'https';
     const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
     const ctx = {
@@ -310,11 +360,11 @@ async function startServer() {
     return `${protocol}://${host}`;
   };
 
-  app.get('/api/openapi.json', (req, res) => {
+  app.get('/api/openapi.json', requireAuth, (req, res) => {
     res.json(buildOpenApiSpecObject(createDefaultConfig(), resolveOpenApiOrigin(req)));
   });
 
-  app.get('/api/openapi.yaml', (req, res) => {
+  app.get('/api/openapi.yaml', requireAuth, (req, res) => {
     res
       .type('application/yaml; charset=utf-8')
       .send(compileOpenApiYaml(createDefaultConfig(), resolveOpenApiOrigin(req)));
@@ -323,7 +373,7 @@ async function startServer() {
   // =========================================================================
   // Gemini Grounded Search, Follow-Up, Verification, Benchmark & LLM Tool Endpoint
   // =========================================================================
-  app.post('/api/search/run', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/search/run', requireAuth, async (req: AuthRequest, res) => {
     try {
       const rawConfig = req.body?.config as Partial<SearchRunConfig> | undefined;
       if (!rawConfig || !rawConfig.prompt?.trim()) {
@@ -331,6 +381,11 @@ async function startServer() {
       }
 
       const config = mergeSearchRunConfig(rawConfig);
+      const seedCheck = validateSeedUrlsList(config.seedUrls);
+      if (!seedCheck.ok) {
+        return res.status(400).json({ error: seedCheck.error });
+      }
+      config.seedUrls = seedCheck.urls;
       const record = await executeGroundedSearch(config);
 
       const persisted = await persistRunForRequest(req, record, {
@@ -345,7 +400,7 @@ async function startServer() {
   });
 
   // Dedicated Stage-1 Legal Discovery Preset (3x fan-out + Stages 2A-2D + guaranteed schema + AGLC4 citations)
-  app.post('/api/discover/legal', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/discover/legal', requireAuth, async (req: AuthRequest, res) => {
     try {
       const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? req.body
@@ -474,7 +529,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/search/followup', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/search/followup', requireAuth, async (req: AuthRequest, res) => {
     try {
       const {
         parentRunId,
@@ -581,7 +636,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/search/verify-url', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/search/verify-url', requireAuth, async (req: AuthRequest, res) => {
     try {
       const { url, claimText, contextQuery, model } = req.body || {};
       if (!url || !claimText) {
@@ -609,7 +664,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/search/benchmark', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/search/benchmark', requireAuth, async (req: AuthRequest, res) => {
     try {
       const rawConfig = (req.body?.config || req.body) as Partial<SearchRunConfig> | undefined;
       if (!rawConfig || !rawConfig.prompt?.trim()) {
@@ -641,11 +696,11 @@ async function startServer() {
   // =========================================================================
   // Repeatable Standards Benchmark Suites (RAGAS / LegalBench / AGLC4)
   // =========================================================================
-  app.get('/api/benchmarks/suites', (_req, res) => {
+  app.get('/api/benchmarks/suites', requireAuth, (_req, res) => {
     res.json({ suites: BENCHMARK_SUITES });
   });
 
-  app.get('/api/benchmarks/runs', optionalAuth, async (req: AuthRequest, res) => {
+  app.get('/api/benchmarks/runs', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:standards-benchmark');
       if (!principal) {
@@ -683,7 +738,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/benchmarks/run', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/benchmarks/run', requireAuth, async (req: AuthRequest, res) => {
     try {
       const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? req.body
@@ -765,7 +820,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/benchmarks/runs/:id', optionalAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/benchmarks/runs/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:standards-benchmark');
       if (!principal) {
@@ -781,7 +836,7 @@ async function startServer() {
   });
 
   // Machine-callable LLM Tool Execution Endpoint (Dialogflow CX / Vertex AI / MCP friendly)
-  app.post('/api/tools/execute', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/tools/execute', requireAuth, async (req: AuthRequest, res) => {
     try {
       const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? req.body
@@ -930,6 +985,11 @@ async function startServer() {
       if (!effectiveConfig.prompt?.trim()) {
         return res.status(400).json({ error: 'A non-empty query or baseConfig.prompt is required.' });
       }
+      const seedCheck = validateSeedUrlsList(effectiveConfig.seedUrls);
+      if (!seedCheck.ok) {
+        return res.status(400).json({ error: seedCheck.error });
+      }
+      effectiveConfig.seedUrls = seedCheck.urls;
 
       const record = await executeGroundedSearch(effectiveConfig, {
         titleOverride: `[Tool Call] ${effectiveConfig.toolName}: ${interpolatePrompt(
@@ -981,7 +1041,7 @@ async function startServer() {
   // =========================================================================
   // Deep Research Background Agent (Interactions API — Postgres Persisted)
   // =========================================================================
-  app.get('/api/research', optionalAuth, async (req: AuthRequest, res) => {
+  app.get('/api/research', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:deep-research');
       if (!principal) {
@@ -995,7 +1055,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/research/start', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/research/start', requireAuth, async (req: AuthRequest, res) => {
     try {
       const rawConfig = req.body?.config as Partial<SearchRunConfig> | undefined;
       if (!rawConfig || !rawConfig.prompt?.trim()) {
@@ -1062,14 +1122,18 @@ async function startServer() {
     }
   });
 
-  app.get('/api/research/:id', optionalAuth, async (req: AuthRequest, res) => {
+  app.get('/api/research/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
+      const principal = resolveWorkspacePrincipal(req, 'ui:deep-research');
+      if (!principal) {
+        return res.status(401).json({ error: 'Unauthorized: Sign-in required to load Deep Research job.' });
+      }
       const interactionId = String(req.params.id || '').trim();
       if (!interactionId) {
         return res.status(400).json({ error: 'Missing Deep Research interaction ID.' });
       }
 
-      const job = await getDeepResearchJob(interactionId);
+      const job = await getDeepResearchJob(interactionId, principal.uid);
       if (!job) {
         return res.status(404).json({ error: 'Deep Research job not found in Postgres.' });
       }
@@ -1171,7 +1235,7 @@ async function startServer() {
   // =========================================================================
   // Multi-Turn Gemini Chatbot Routes (with Cloud SQL persistence)
   // =========================================================================
-  app.get('/api/chat/history', optionalAuth, async (req: AuthRequest, res) => {
+  app.get('/api/chat/history', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:chat');
       if (!principal) {
@@ -1195,7 +1259,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/chat/history/:sessionId', optionalAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/chat/history/:sessionId', requireAuth, async (req: AuthRequest, res) => {
     try {
       const principal = resolveWorkspacePrincipal(req, 'ui:chat');
       if (!principal) {
@@ -1209,7 +1273,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/chat/send', optionalAuth, async (req: AuthRequest, res) => {
+  app.post('/api/chat/send', requireAuth, async (req: AuthRequest, res) => {
     try {
       const {
         sessionId = 'default',
@@ -1317,15 +1381,26 @@ async function startServer() {
   // WebSocket Server for Gemini Live API (gemini-3.8-live) on /ws/live
   const wss = new WebSocketServer({ noServer: true });
 
-  server.on('upgrade', (request, socket, head) => {
+  server.on('upgrade', async (request, socket, head) => {
     const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-    if (reqUrl.pathname === '/ws/live') {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
-      });
-    } else {
+    if (reqUrl.pathname !== '/ws/live') {
       socket.destroy();
+      return;
     }
+    if (!isAllowedWsOrigin(request.headers.origin, request.headers.host)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const authResult = await authenticateUpgradeRequest(request);
+    if (!authResult.ok) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request);
+    });
   });
 
   wss.on('connection', async (clientWs: WebSocket, request) => {
@@ -1451,8 +1526,9 @@ async function startServer() {
     });
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Grounding Lab running at http://localhost:${PORT} (bound on 0.0.0.0:${PORT})`);
+  const listenHost = process.env.HOST ?? '127.0.0.1';
+  server.listen(PORT, listenHost, () => {
+    console.log(`Grounding Lab running at http://localhost:${PORT} (bound on ${listenHost}:${PORT})`);
     console.log(`  Health check : http://localhost:${PORT}/api/health`);
     console.log(`  MCP endpoint : http://localhost:${PORT}/mcp`);
     console.log(`  OpenAPI YAML : http://localhost:${PORT}/api/openapi.yaml`);

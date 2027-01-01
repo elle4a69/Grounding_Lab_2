@@ -330,8 +330,6 @@ export function getCustomApiServerStatus(): CustomApiServerStatus {
     host: url ? url.host : null,
     basePath: url ? url.pathname : null,
     hasApiKey,
-    keyLength: normalizedKey.length,
-    keyPrefix: hasApiKey ? normalizedKey.slice(0, 4) : null,
     authHeader,
     authPrefix,
     effectiveAuthScheme,

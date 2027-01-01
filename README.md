@@ -328,11 +328,19 @@ curl -X POST http://localhost:3030/mcp \
 
 ---
 
-## Project Structure
+---
+
+## 1. Purpose & Scope
+
+Grounding Lab (`Grounding_Lab_2`, `:3030`) is a fail-closed legal and research grounding workbench, Express API server, and Stateless Streamable HTTP MCP host built on **React + Vite + TypeScript**, **Express**, **PostgreSQL (Drizzle ORM)**, and the **Gemini API (`@google/genai`)**. It powers Stage 3 Australian Common Law, Equity & Statutory Causes-of-Action Discovery for `AusLaw-DeepAgents` (`:8050`) and `NEXUS`, and provides repeatable Standards Benchmark Suites, Deep Research background jobs, and AGLC4 citation resolution.
+
+---
+
+## 2. Architecture & Key Files
 
 ```text
 .
-├── server.ts                        # Express API, MCP routes, Vite middleware & Live WS bridge
+├── server.ts                        # Express API, MCP routes, Vite middleware & authenticated /ws/live bridge
 ├── Dockerfile                       # Production Node 22 container build
 ├── .env.example                     # Environment variable template
 ├── src/
@@ -353,11 +361,11 @@ curl -X POST http://localhost:3030/mcp \
 │   │   └── gemini.ts                # Gemini SDK clients (standard & v1beta Deep Research)
 │   ├── db/
 │   │   ├── index.ts                 # PostgreSQL pool (DATABASE_URL + TCP/Unix socket support) & DB health check
-│   │   ├── schema.ts                # Drizzle ORM schema (6 tables)
-│   │   ├── repository.ts            # Parameterized queries with ownership guards
+│   │   ├── schema.ts                # Drizzle ORM schema (6 tables: users, search_runs, chat_messages, playbooks, deep_research_jobs, benchmark_runs)
+│   │   ├── repository.ts            # Fail-closed parameterized queries with ownership guards
 │   │   └── drizzle.config.ts        # Drizzle Kit migration config
 │   ├── middleware/
-│   │   └── auth.ts                  # X-API-Key, Firebase Auth & workspace principal resolution
+│   │   └── auth.ts                  # X-API-Key, Firebase Auth, WS upgrade auth & workspace principal resolution
 │   ├── lib/
 │   │   ├── aglc4Resolver.ts         # Linear-time O(N) AGLC4 parser (incl. historical/equity & UK/NZ portals)
 │   │   ├── courtHierarchy.ts        # Deterministic Australian court hierarchy & Farah Constructions binding rules
@@ -370,15 +378,57 @@ curl -X POST http://localhost:3030/mcp \
 
 ---
 
-## Verification Commands
+## 3. Setup, Configuration & Dependencies
+
+- **Prerequisites**: Node.js `>=20` (Node 22 recommended), `GEMINI_API_KEY`, and PostgreSQL `14+` (`DATABASE_URL` or `SQL_HOST` / `SQL_PORT` / `SQL_USER` / `SQL_PASSWORD` / `SQL_DB_NAME`).
+- **Loopback Binding**: `server.ts` binds to `process.env.HOST ?? '127.0.0.1'` on `PORT` (default `3000`, `3030` in local Legal Platform setups).
+- **Schema Push**:
+  ```bash
+  createdb -h 127.0.0.1 -p 5433 -U postgres grounding_lab
+  npx drizzle-kit push --config=src/db/drizzle.config.ts
+  ```
+- **Drizzle ORM Tables (`src/db/schema.ts`, 6 tables)**: `users`, `search_runs`, `chat_messages`, `playbooks`, `deep_research_jobs`, `benchmark_runs`.
+
+---
+
+## 4. Core Workflows & Contracts
+
+1. **Multi-Stage Grounding & Stage-3 Legal Discovery (`POST /api/discover/legal`, `POST /api/search/run`)**: Executes Google Search grounding + optional `:9025` AusLaw hybrid retrieval + Stages 2A–2D extraction, epistemic audit, AGLC4 resolution, and fail-closed citation quarantine (`quarantinedCitations[]`).
+2. **Stateless Streamable HTTP MCP (`/mcp`)**: Mounts `discover_legal_terms`, `grounded_search`, and `verify_url` behind `requireAuth` with `isSafePublicHttpUrl()` validation on `seedUrls` and target URLs.
+3. **Deep Research & Standards Benchmarks (`/api/research/*`, `/api/benchmarks/*`)**: Persists background Gemini Deep Research interactions (`deep_research_jobs`) and 5-stage/6-dimension benchmark runs (`benchmark_runs`) in PostgreSQL, failing closed (`503`) if PostgreSQL is unconfigured.
+4. **Live Voice WebSocket (`/ws/live`)**: Bridges Gemini Live audio over WebSockets with strict `Origin` validation (`403` on mismatch) and `X-API-Key` / Firebase Bearer authentication (`401` on missing/invalid credentials).
+
+---
+
+## 5. Data Safety & Isolation
+
+- **Fail-Closed Authentication (`requireAuth`, `authenticateUpgradeRequest`)**: All REST endpoints (except `/api/health`), `/mcp`, and `/ws/live` upgrades require a constant-time verified `X-API-Key` (`GROUNDING_LAB_API_KEY`) or Firebase ID Bearer token.
+- **Fail-Closed Persistence (`src/db/repository.ts`, `src/server/mcpServer.ts`)**: All repository operations require PostgreSQL (`DatabaseUnavailableError` -> HTTP `503` when unconfigured; no in-memory `Map` fallback or fake `200 OK` persistence), and `getDeepResearchJob(id, uid)` scopes lookups to the authenticated `userId`.
+- **Credential & SSRF Hygiene**: `/api/custom-api/status` omits key prefixes/lengths (`keyPrefix`, `keyLength`), and all `seedUrls` and `verify_url` targets are validated with `isSafePublicHttpUrl()` to block loopback/private/link-local SSRF.
+
+---
+
+## 6. Known Issues, Edge Cases & Outstanding Work
+
+- Running persistence routes (`/api/runs`, `/api/playbooks`, `/api/research/*`, `/api/benchmarks/*`, `/api/chat/*`) without `DATABASE_URL` or `SQL_*` configured fails closed with HTTP `503`.
+- Hybrid `:9025` AusLaw enrichment requires `AUSLAW_API_BASE_URL` and `ALLOW_LOCAL_CUSTOM_API="true"` on localhost.
+
+---
+
+## 7. Verification & Testing Commands
 
 ```bash
-# Run automated unit & integration tests (AGLC4 parser, court hierarchy, quarantine, :9025 contract)
-npx --yes tsx --test src/lib/aglc4Resolver.test.ts src/lib/courtHierarchy.test.ts src/server/citatorEnricher.test.ts src/server/auslawAdapter.integration.test.ts
+# Run automated unit & integration tests
+npx tsx --test src/**/*.test.ts
 
 # Type-check without emitting files
 npm run lint
 
 # Build production frontend bundle
 npm run build
+```
+
+Verify living-documentation compliance from `E:\Projects\Legal`:
+```powershell
+& "E:\Projects\Legal\.venv\Scripts\python.exe" "E:\Projects\Legal\scripts\verify_living_docs.py" --path "E:\Projects\Legal\Grounding_Lab_2\README.md"
 ```

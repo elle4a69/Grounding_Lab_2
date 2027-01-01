@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import type { IncomingMessage } from 'http';
 import { Request, Response, NextFunction } from 'express';
 import { adminAuth } from '../lib/firebase-admin.ts';
 
@@ -163,3 +164,70 @@ export const optionalAuth = async (
   }
   next();
 };
+
+export async function authenticateUpgradeRequest(
+  req: IncomingMessage
+): Promise<{ ok: true; user: AuthenticatedPrincipal } | { ok: false; status: 401; error: string }> {
+  const headerVal = req.headers['x-api-key'];
+  const providedKey =
+    typeof headerVal === 'string' && headerVal.trim()
+      ? headerVal.trim()
+      : Array.isArray(headerVal) && headerVal[0]?.trim()
+        ? headerVal[0].trim()
+        : null;
+  const configuredKey = (process.env.GROUNDING_LAB_API_KEY || '').trim();
+
+  if (providedKey) {
+    if (!configuredKey) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Unauthorized: GROUNDING_LAB_API_KEY is not configured on the server',
+      };
+    }
+    if (constantTimeEquals(providedKey, configuredKey)) {
+      const rawCaller = req.headers['x-caller-id'] || req.headers['x-service-name'];
+      const caller = Array.isArray(rawCaller) ? rawCaller[0] : rawCaller;
+      const callerLabel = typeof caller === 'string' && caller.trim() ? caller.trim().slice(0, 64) : undefined;
+      return { ok: true, user: getMachineUserIdentity(callerLabel) };
+    }
+    return { ok: false, status: 401, error: 'Unauthorized: Invalid X-API-Key' };
+  }
+
+  const authHeader = req.headers.authorization;
+  let token: string | null = null;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice('Bearer '.length).trim();
+  } else {
+    try {
+      const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      const queryToken = reqUrl.searchParams.get('token')?.trim();
+      if (queryToken) token = queryToken;
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+
+  if (!token) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Unauthorized: Missing Firebase Bearer token or X-API-Key',
+    };
+  }
+
+  try {
+    const decodedToken = await adminAuth.verifyIdToken(token);
+    return {
+      ok: true,
+      user: {
+        uid: decodedToken.uid,
+        email: decodedToken.email,
+        name: decodedToken.name,
+        authType: 'firebase',
+      },
+    };
+  } catch {
+    return { ok: false, status: 401, error: 'Unauthorized: Invalid token' };
+  }
+}

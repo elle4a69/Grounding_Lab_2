@@ -9,23 +9,19 @@ import {
   users,
 } from './schema.ts';
 
-interface EphemeralDeepResearchJob {
-  id: string;
-  userId: number | null;
-  uid: string | null;
-  status: string;
-  resolvedPrompt: string;
-  configJson: unknown;
-  requestPayloadJson: unknown;
-  completedRunId: string | null;
-  resultJson: unknown;
-  errorMessage: string | null;
-  startedAt: Date;
-  updatedAt: Date;
-  completedAt: Date | null;
+export class DatabaseUnavailableError extends Error {
+  readonly statusCode = 503;
+  constructor(message = 'PostgreSQL database is not configured.') {
+    super(message);
+    this.name = 'DatabaseUnavailableError';
+  }
 }
 
-const ephemeralDeepResearchJobs = new Map<string, EphemeralDeepResearchJob>();
+export function requireDatabaseConfigured(): void {
+  if (!isDatabaseConfigured()) {
+    throw new DatabaseUnavailableError();
+  }
+}
 
 export async function getOrCreateUser(uid: string, email: string, displayName?: string | null) {
   try {
@@ -69,7 +65,7 @@ export async function saveSearchRunForUser(
     durationMs: number;
   }
 ) {
-  if (!isDatabaseConfigured()) return null;
+  requireDatabaseConfigured();
   try {
     const user = await getOrCreateUser(uid, email, displayName);
     const existing = await db
@@ -115,7 +111,7 @@ export async function saveSearchRunForUser(
 }
 
 export async function listSearchRunsForUser(uid: string) {
-  if (!isDatabaseConfigured()) return [];
+  requireDatabaseConfigured();
   try {
     const rows = await db
       .select({
@@ -145,7 +141,7 @@ export async function listSearchRunsForUser(uid: string) {
 }
 
 export async function deleteSearchRunForUser(uid: string, runId: string) {
-  if (!isDatabaseConfigured()) return false;
+  requireDatabaseConfigured();
   try {
     const userRows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     if (!userRows.length) return false;
@@ -171,7 +167,7 @@ export async function saveChatMessagesForUser(
     content: string;
   }>
 ) {
-  if (!isDatabaseConfigured()) return [];
+  requireDatabaseConfigured();
   try {
     const user = await getOrCreateUser(uid, email, displayName);
     if (entries.length === 0) return [];
@@ -195,7 +191,7 @@ export async function saveChatMessagesForUser(
 }
 
 export async function listChatMessagesForUser(uid: string, sessionId?: string) {
-  if (!isDatabaseConfigured()) return [];
+  requireDatabaseConfigured();
   try {
     const baseQuery = db
       .select({
@@ -228,7 +224,7 @@ export async function listChatMessagesForUser(uid: string, sessionId?: string) {
 }
 
 export async function clearChatSessionForUser(uid: string, sessionId: string) {
-  if (!isDatabaseConfigured()) return false;
+  requireDatabaseConfigured();
   try {
     const userRows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     if (!userRows.length) return false;
@@ -243,7 +239,7 @@ export async function clearChatSessionForUser(uid: string, sessionId: string) {
 }
 
 export async function listPlaybooksForUser(uid: string) {
-  if (!isDatabaseConfigured()) return [];
+  requireDatabaseConfigured();
   try {
     return await db
       .select({
@@ -278,19 +274,7 @@ export async function upsertPlaybookForUser(
     configJson: unknown;
   }
 ) {
-  if (!isDatabaseConfigured()) {
-    const now = new Date();
-    return {
-      id: playbook.id,
-      userId: 0,
-      name: playbook.name,
-      description: playbook.description,
-      category: playbook.category,
-      configJson: playbook.configJson,
-      createdAt: now,
-      updatedAt: now,
-    };
-  }
+  requireDatabaseConfigured();
   try {
     const user = await getOrCreateUser(uid, email, displayName);
     const existing = await db
@@ -336,7 +320,7 @@ export async function upsertPlaybookForUser(
 }
 
 export async function deletePlaybookForUser(uid: string, playbookId: string) {
-  if (!isDatabaseConfigured()) return false;
+  requireDatabaseConfigured();
   try {
     const userRows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     if (!userRows.length) return false;
@@ -358,29 +342,7 @@ export async function createDeepResearchJob(params: {
   configJson: unknown;
   requestPayloadJson: unknown;
 }) {
-  if (!isDatabaseConfigured()) {
-    const now = new Date();
-    const existing = ephemeralDeepResearchJobs.get(params.id);
-    const job: EphemeralDeepResearchJob = existing
-      ? { ...existing, status: params.status || existing.status, updatedAt: now }
-      : {
-          id: params.id,
-          userId: null,
-          uid: params.user?.uid ?? null,
-          status: params.status || 'in_progress',
-          resolvedPrompt: params.resolvedPrompt,
-          configJson: params.configJson,
-          requestPayloadJson: params.requestPayloadJson,
-          completedRunId: null,
-          resultJson: null,
-          errorMessage: null,
-          startedAt: now,
-          updatedAt: now,
-          completedAt: null,
-        };
-    ephemeralDeepResearchJobs.set(params.id, job);
-    return job;
-  }
+  requireDatabaseConfigured();
   try {
     let userId: number | null = null;
     if (params.user?.uid) {
@@ -421,11 +383,18 @@ export async function createDeepResearchJob(params: {
   }
 }
 
-export async function getDeepResearchJob(id: string) {
-  if (!isDatabaseConfigured()) {
-    return ephemeralDeepResearchJobs.get(id) ?? null;
-  }
+export async function getDeepResearchJob(id: string, uid?: string) {
+  requireDatabaseConfigured();
   try {
+    if (uid) {
+      const rows = await db
+        .select({ job: deepResearchJobs })
+        .from(deepResearchJobs)
+        .innerJoin(users, eq(deepResearchJobs.userId, users.id))
+        .where(and(eq(deepResearchJobs.id, id), eq(users.uid, uid)))
+        .limit(1);
+      return rows[0]?.job ?? null;
+    }
     const rows = await db
       .select()
       .from(deepResearchJobs)
@@ -448,21 +417,7 @@ export async function updateDeepResearchJob(
     completedAt?: Date | null;
   }
 ) {
-  if (!isDatabaseConfigured()) {
-    const existing = ephemeralDeepResearchJobs.get(id);
-    if (!existing) return null;
-    const updated: EphemeralDeepResearchJob = {
-      ...existing,
-      ...(updates.status !== undefined ? { status: updates.status } : {}),
-      ...(updates.completedRunId !== undefined ? { completedRunId: updates.completedRunId } : {}),
-      ...(updates.resultJson !== undefined ? { resultJson: updates.resultJson } : {}),
-      ...(updates.errorMessage !== undefined ? { errorMessage: updates.errorMessage } : {}),
-      ...(updates.completedAt !== undefined ? { completedAt: updates.completedAt } : {}),
-      updatedAt: new Date(),
-    };
-    ephemeralDeepResearchJobs.set(id, updated);
-    return updated;
-  }
+  requireDatabaseConfigured();
   try {
     const now = new Date();
     const updated = await db
@@ -486,23 +441,7 @@ export async function updateDeepResearchJob(
 }
 
 export async function listDeepResearchJobs(uid?: string, limit = 50) {
-  if (!isDatabaseConfigured()) {
-    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 200);
-    return Array.from(ephemeralDeepResearchJobs.values())
-      .filter((job) => !uid || job.uid === uid)
-      .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
-      .slice(0, safeLimit)
-      .map((job) => ({
-        id: job.id,
-        status: job.status,
-        resolvedPrompt: job.resolvedPrompt,
-        completedRunId: job.completedRunId,
-        errorMessage: job.errorMessage,
-        startedAt: job.startedAt,
-        updatedAt: job.updatedAt,
-        completedAt: job.completedAt,
-      }));
-  }
+  requireDatabaseConfigured();
   try {
     const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 200);
     if (uid) {
@@ -564,7 +503,7 @@ export async function saveBenchmarkRun(params: {
   totalDurationMs: number;
   totalTokens: number;
 }) {
-  if (!isDatabaseConfigured()) return null;
+  requireDatabaseConfigured();
   try {
     let userId: number | null = null;
     if (params.user?.uid) {
@@ -629,7 +568,7 @@ export async function saveBenchmarkRun(params: {
 }
 
 export async function listBenchmarkRuns(uid?: string, limit = 40) {
-  if (!isDatabaseConfigured()) return [];
+  requireDatabaseConfigured();
   try {
     const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
     if (uid) {
@@ -692,7 +631,7 @@ export async function listBenchmarkRuns(uid?: string, limit = 40) {
 }
 
 export async function deleteBenchmarkRun(id: string, uid: string) {
-  if (!isDatabaseConfigured()) return false;
+  requireDatabaseConfigured();
   try {
     const userRows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     if (!userRows.length) return false;
